@@ -6,12 +6,12 @@
     "title": "Deprecate and then remove the FUSE backend",
     "area": "maintainability",
     "priority": "P3",
-    "status": "blocked",
+    "status": "ready",
     "effort": "M",
     "problem": "Direct CAS search is the default, yet mounts.py, discovery.py and search_fuse.py (667 lines) and mounted variants in origins.py and ripgrep.py remain for rare globs, --backend fuse and --keep-mounts, and content features must be checked on both backends.",
-    "proposal": "Blocked on a maintainer decision about --keep-mounts, which exposes source trees for browsing. Then announce the deprecation for one release, refuse the remaining rare globs clearly, replace the FUSE reference in tests with rg over a plain checkout, and remove the backend.",
+    "proposal": "Announce the deprecation of --backend fuse, --keep-mounts and the mount options for one release, refuse the remaining rare globs clearly, replace the FUSE reference in tests with rg over a plain checkout, and remove the backend.",
     "acceptance": [
-      "The --keep-mounts use is dropped or moved to a separate command by an explicit decision.",
+      "--keep-mounts and the other mount options are deprecated for one release and then removed without a replacement command.",
       "Every glob the direct search cannot evaluate fails with an actionable message before searching.",
       "Content results are compared with rg over a plain checkout, and no code or CI step needs /dev/fuse."
     ],
@@ -20,7 +20,8 @@
       "BSG-045"
     ],
     "evidence": [
-      "Architecture review 2026-12-26 of main 553cfba."
+      "Architecture review 2026-12-26 of main 553cfba.",
+      "Maintainer decision 2026-12-26: --keep-mounts is not used, so it needs no replacement."
     ]
   }
 }

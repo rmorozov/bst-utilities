@@ -24,7 +24,8 @@
       "Architecture review 2026-12-26 of main 553cfba.",
       "Load breakdown in BSG-024: https://github.com/rmorozov/bst-utilities/actions/runs/37357218999.",
       "buildbox-casd FsLocalCas::hasBlob() updates a blob's access time, so today's full check also marks every selected blob as recently used.",
-      "Branch claude/project-thread-fa7or0: test_missing_blobs_are_reported_only_by_searches_that_need_them and test_directory_only_checks_cover_a_single_tree pass; freedesktop-sdk measurement pending."
+      "Branch claude/project-thread-fa7or0: test_missing_blobs_are_reported_only_by_searches_that_need_them and test_directory_only_checks_cover_a_single_tree pass; freedesktop-sdk measurement pending.",
+      "Maintainer decision 2026-12-26: checking file contents only when a search reads them is acceptable."
     ]
   }
 }
