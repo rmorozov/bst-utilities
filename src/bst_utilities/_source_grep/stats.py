@@ -99,6 +99,7 @@ def new_stats():
         "option_sets": 0,
         "option_sets_skipped": 0,
         "option_set_errors": 0,
+        "load_errors": 0,
         "load_seconds": 0.0,
         "project_load_seconds": 0.0,
         "cache_check_seconds": 0.0,

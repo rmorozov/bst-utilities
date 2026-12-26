@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from bst_utilities._source_grep import adapter, catalogue, cli, option_space, output, stats
+from bst_utilities._source_grep.ledger import RunLedger
 from bst_utilities._source_grep.option_space import Declaration
 
 
@@ -133,12 +134,13 @@ def test_option_sets_merge_per_element_and_tree(monkeypatch, strip):
     app = SimpleNamespace(name="app", digest="d3/1")
     _fake_tree_sources(monkeypatch)
     args = SimpleNamespace(strip_junctions=strip, origin=False)
-    counters = stats.new_stats()
+    ledger = RunLedger()
+    counters = ledger.stats
     x, y, z = {"flavour": "x"}, {"flavour": "y"}, {"flavour": "z"}
     trees = {}
-    catalogue.discover_trees([lib_x, app], args, counters, True, trees, x)
-    catalogue.discover_trees([lib_y, app], args, counters, True, trees, y)
-    catalogue.discover_trees([lib_z], args, counters, True, trees, z)
+    catalogue.discover_trees([lib_x, app], args, ledger, True, trees, x)
+    catalogue.discover_trees([lib_y, app], args, ledger, True, trees, y)
+    catalogue.discover_trees([lib_z], args, ledger, True, trees, z)
 
     assert list(trees) == ["d1/1", "d3/1", "d2/1"]
     attribution = {
@@ -158,7 +160,7 @@ def test_single_load_keeps_element_records_unchanged(monkeypatch):
     lib = SimpleNamespace(name="lib", digest="d1/1")
     _fake_tree_sources(monkeypatch)
     args = SimpleNamespace(strip_junctions=False, origin=False)
-    trees = catalogue.discover_trees([lib], args, stats.new_stats(), True)
+    trees = catalogue.discover_trees([lib], args, RunLedger(), True)
     assert trees["d1/1"]["elements"] == [{"element": lib, "label": "lib", "recipe": "lib"}]
 
 
@@ -681,14 +683,14 @@ def test_element_targets_read_recipes_without_instantiating_elements(monkeypatch
     monkeypatch.setattr(adapter, "load_recipes", load_recipes)
     monkeypatch.setattr(adapter, "reset_loader_caches", lambda project: None)
     monkeypatch.setattr(adapter, "call_load_selection", instantiate)
-    args = SimpleNamespace(include_subprojects=False, load_errors=0, broken=None)
+    args, ledger = SimpleNamespace(include_subprojects=False), RunLedger()
     project = SimpleNamespace(element_path="elements")
     names = ["a.bst", "bad.bst", "j.bst", "link.bst", "z.bst"]
 
-    assert application._element_targets(args, project, names) == ["a.bst", "z.bst"]
+    assert application._element_targets(args, ledger, project, names) == ["a.bst", "z.bst"]
     # One batch, then halves until the broken recipe is isolated.
     assert batches[0] == names and ["bad.bst"] in batches and len(batches) < 2 * len(names)
-    assert args.load_errors == 1
+    assert ledger.stats["load_errors"] == 1 and ledger.exit_status() == 2
     assert "ERROR: could not load bad.bst: missing dependency" in capsys.readouterr().err
 
 
@@ -705,14 +707,14 @@ def test_load_isolated_bisects_to_targets_that_fail_to_instantiate(monkeypatch, 
 
     monkeypatch.setattr(adapter, "reset_loader_caches", lambda project: None)
     monkeypatch.setattr(adapter, "release_load_state", lambda: None)
-    args = SimpleNamespace(load_errors=0, broken=None)
+    ledger = RunLedger()
     names = [f"e{i}.bst" for i in range(7)] + ["bad.bst"]
 
-    elements = application._load_isolated(args, SimpleNamespace(), names, load)
+    elements = application._load_isolated(ledger, SimpleNamespace(), names, load)
     assert elements == [f"element e{i}.bst" for i in range(7)]
     # The full set, halves down to the broken target, then the rest as one graph.
     assert loads[-1] == names[:-1] and len(loads) == 8
-    assert args.load_errors == 1
+    assert ledger.stats["load_errors"] == 1 and ledger.exit_status() == 2
     assert "ERROR: could not load bad.bst: No element plugin registered" in capsys.readouterr().err
 
 
@@ -772,8 +774,8 @@ def test_report_broken_failure_to_publish_is_an_error(tmp_path, monkeypatch):
     report.write_text("previous\n")
     monkeypatch.setattr(cli, "parse_args", lambda: _report_args(report))
 
-    def search(args):
-        args.broken.add("load", "x.bst", "boom", {})
+    def search(args, ledger):
+        ledger.report.add("load", "x.bst", "boom", {})
         return 0
 
     def replace(source, destination):
@@ -790,7 +792,7 @@ def test_report_broken_rejects_a_directory_before_searching(tmp_path, monkeypatc
     from bst_utilities._source_grep import application
 
     monkeypatch.setattr(cli, "parse_args", lambda: _report_args(tmp_path))
-    monkeypatch.setattr(application, "_search", lambda args: pytest.fail("searched"))
+    monkeypatch.setattr(application, "_search", lambda *args: pytest.fail("searched"))
     assert application._main() == 2
     assert "is not a regular file" in capsys.readouterr().err
     missing = tmp_path / "missing" / "broken.jsonl"
@@ -804,8 +806,8 @@ def test_report_broken_is_published_when_stdout_closes(tmp_path, monkeypatch):
     report = tmp_path / "broken.jsonl"
     monkeypatch.setattr(cli, "parse_args", lambda: _report_args(report))
 
-    def search(args):
-        args.broken.add("load", "x.bst", "boom", {})
+    def search(args, ledger):
+        ledger.report.add("load", "x.bst", "boom", {})
         raise BrokenPipeError
 
     monkeypatch.setattr(application, "_search", search)

@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from bst_utilities._source_grep import cli, output, search_fuse, stats
+from bst_utilities._source_grep import broken, cli, output, search_fuse, stats
+from bst_utilities._source_grep.ledger import FAILURES, RunLedger
 
 
 def test_module_help_without_site_packages():
@@ -94,12 +95,37 @@ def test_extracted_fuse_backend_orders_output_and_preserves_partial_status(
         def release(self, digest):
             pass
 
-    counters = stats.new_stats()
+    ledger = RunLedger()
+    counters = ledger.stats
     emitter = output.ResultEmitter(args, output.LineBuffer(), counters)
-    result = search_fuse.search_fuse(trees, args, counters, Mounts(), emitter)
+    result = search_fuse.search_fuse(trees, args, ledger, Mounts(), emitter)
     captured = capsys.readouterr()
     selected = [0, 2] if failed_mount else [0, 1, 2]
     assert captured.out.splitlines() == [f"{i}.bst:file.c:1:needle" for i in selected]
     assert result == (2 if failed_mount else 0)
     assert counters["mount_errors"] == int(failed_mount)
     assert counters["results"] == len(selected)
+
+
+@pytest.mark.parametrize("counter", sorted(FAILURES))
+def test_every_failure_kind_is_printed_counted_reported_and_fails_the_run(counter, capsys):
+    ledger = RunLedger(broken.BrokenReport())
+    ledger.stats["results"] = 1
+    assert ledger.exit_status() == 0
+    entries = [
+        {"label": "a.bst", "option_sets": [{"arch": "x"}, {"arch": "y"}]},
+        {"label": "b.bst"},
+    ]
+    ledger.fail(counter, "ERROR: boom", "boom", stage=FAILURES[counter] or "load", entries=entries)
+    assert ledger.stats[counter] == 1
+    assert ledger.exit_status() == 2
+    assert capsys.readouterr().err == "ERROR: boom\n"
+    assert len(ledger.report) == 2
+
+
+def test_uncached_element_whose_fetch_failed_is_reported_once():
+    ledger = RunLedger(broken.BrokenReport())
+    ledger.fail("load_errors", "ERROR: fetch", "gone", stage="fetch", name="a.bst")
+    ledger.fail("uncached_elements", "ERROR: uncached", "uncached", name="a.bst")
+    ledger.fail("uncached_elements", "ERROR: uncached", "uncached", name="b.bst")
+    assert len(ledger.report) == 2 and ledger.stats["uncached_elements"] == 2

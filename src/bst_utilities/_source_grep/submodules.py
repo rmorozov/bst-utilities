@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import sys
 
-from . import adapter, cas
+from . import cas
+from .ledger import Failure
 
 
 def _unquote(value):
@@ -174,17 +175,6 @@ class SubmoduleIndex:
         return [m for m in self.modules if m["state"] != "present"]
 
 
-class _Unstaged:
-    """A --report-broken error whose reason names the kind of gap."""
-
-    def __init__(self, text, reason):
-        self.text = text
-        self.reason = reason
-
-    def __str__(self):
-        return self.text
-
-
 def make_index(tree, cas_dir):
     digest = tree.get("digest_obj")
     if cas_dir and getattr(digest, "hash", None):
@@ -194,7 +184,7 @@ def make_index(tree, cas_dir):
     return None
 
 
-def check_trees(trees, args, stats, cas_dir):
+def check_trees(trees, ledger, cas_dir):
     """
     Attach a SubmoduleIndex to every tree and warn about unstaged submodules.
 
@@ -218,7 +208,7 @@ def check_trees(trees, args, stats, cas_dir):
         labels = [entry["label"] for entry in tree["elements"]]
         shown = ", ".join(labels[:3]) + (f" and {len(labels) - 3} more" if len(labels) > 3 else "")
         for module in unstaged:
-            stats["unstaged_submodules"] += 1
+            ledger.stats["unstaged_submodules"] += 1
             where = "is empty" if module["state"] == "empty" else "is missing"
             url = f" ({module['url']})" if module["url"] else ""
             text = (
@@ -226,13 +216,5 @@ def check_trees(trees, args, stats, cas_dir):
                 f"directory {where} in the cached sources, so its files are not searched"
             )
             print(f"WARNING: {shown}: {text}", file=sys.stderr)
-            if args.broken is None:
-                continue
-            error = _Unstaged(text, f"submodule-{module['state']}")
-            for entry in tree["elements"]:
-                option_sets = entry.get("option_sets")
-                if option_sets is None:
-                    project = getattr(args, "current_project", None)
-                    option_sets = [adapter.effective_options(project) if project else {}]
-                for options in option_sets:
-                    args.broken.add("submodule", entry["label"], error, options)
+            error = Failure(text, f"submodule-{module['state']}")
+            ledger.record_entries("submodule", tree["elements"], error)

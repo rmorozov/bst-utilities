@@ -1183,7 +1183,12 @@ def test_missing_blobs_are_reported_only_by_searches_that_need_them(review_proje
     assert narrow.returncode == 0, narrow.stderr
     assert not narrow.stderr
     # A search that needs it is incomplete, but keeps the other matches.
-    wide = p.search("both.bst", "dir", "--glob", "*.txt", "--stats")
+    report = p.tmp_path / "broken.jsonl"
+    wide = p.search("both.bst", "dir", "--glob", "*.txt", "--stats", "--report-broken", str(report))
+    records = [json.loads(line) for line in report.read_text().splitlines()]
+    assert [(r["stage"], r["element"], r["reason"], r["option_sets"]) for r in records] == [
+        ("cache", name, "missing-blobs", [{"flavour": "x"}]) for name in ("multi.bst", "second.bst")
+    ]
     assert wide.returncode == 2, wide.stderr
     assert wide.stdout.splitlines() == ["multi.bst:adir/file.txt:adir"]
     for label, path in (("multi.bst", "bdir/file.txt"), ("second.bst", "bdir/file.txt")):

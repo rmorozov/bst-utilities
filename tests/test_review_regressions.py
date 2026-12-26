@@ -19,6 +19,7 @@ from bst_utilities._source_grep import (
     ripgrep,
     source_cache,
 )
+from bst_utilities._source_grep.ledger import RunLedger
 
 
 def test_project_options_and_directory_forwarded(tmp_path):
@@ -145,15 +146,15 @@ def test_dedup_does_not_retain_normal_output():
 
 
 def test_emission_errors_are_not_traversal_errors():
-    stats = {"traversal_errors": 0}
-    paths = cas.iter_checked_paths(iter(["a.txt"]), {"digest": "123"}, stats)
+    ledger = RunLedger()
+    paths = cas.iter_checked_paths(iter(["a.txt"]), {"digest": "123"}, ledger)
     try:
         with pytest.raises(BrokenPipeError):
             for path in paths:
                 raise BrokenPipeError
     finally:
         paths.close()
-    assert stats["traversal_errors"] == 0
+    assert ledger.stats["traversal_errors"] == 0 and not ledger.incomplete
 
 
 def test_closed_pipe_is_quiet_and_stops_work(tmp_path):

@@ -19,11 +19,11 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
 from . import cas, matching, origins, processes, ripgrep
+from .ledger import Failure
 
 GROUP_BLOBS = 20000
 """New blobs gathered from consecutive trees before one rg run searches them."""
@@ -141,7 +141,7 @@ class BlobHits:
             yield line_number, text
 
 
-def tree_entries(tree, cas_dir, matcher, stats):
+def tree_entries(tree, cas_dir, matcher, ledger):
     """The (path, blob) pairs of a tree that pass the filters; None if unreadable."""
     try:
         return [
@@ -151,10 +151,12 @@ def tree_entries(tree, cas_dir, matcher, stats):
             if size and matcher(path)
         ]
     except Exception as exc:
-        stats["traversal_errors"] += 1
-        print(
-            f"ERROR: CAS traversal failed for tree {tree.get('digest') or 'unknown'}: {exc}",
-            file=sys.stderr,
+        digest = tree.get("digest") or "unknown"
+        ledger.fail(
+            "traversal_errors",
+            f"ERROR: CAS traversal failed for tree {digest}: {exc}",
+            exc,
+            entries=tree["elements"],
         )
         return None
 
@@ -207,7 +209,8 @@ class GroupSearch:
             shutil.rmtree(self.farm, ignore_errors=True)
 
 
-def search_blobs(trees, args, stats, cas_dir, emitter):
+def search_blobs(trees, args, ledger, cas_dir, emitter):
+    stats = ledger.stats
     matcher = matching.make_content_filter(args)
     objects_dir = os.path.join(cas_dir, "objects")
     files_mode = args.files_with_matches
@@ -252,7 +255,7 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
         while position < len(tree_list) and len(new) < GROUP_BLOBS and files < GROUP_FILES:
             tree = tree_list[position]
             position += 1
-            entries = tree_entries(tree, cas_dir, matcher, stats)
+            entries = tree_entries(tree, cas_dir, matcher, ledger)
             if entries is None:
                 continue
             group.append((tree, entries))
@@ -266,6 +269,7 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
 
     # Blobs rg could not open because they are gone from the CAS.
     missing = set()
+    counted = set()
 
     def note_missing(new, error):
         """Record the group's missing blobs; return the rest of rg's error, if any."""
@@ -275,7 +279,6 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
         if not absent:
             return str(error)
         missing.update(absent)
-        stats["missing_blobs"] += len(absent)
         other = [
             line for line in str(error).splitlines() if "No such file or directory" not in line
         ]
@@ -286,12 +289,16 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
         if not paths:
             return
         labels = ", ".join(entry["label"] for entry in tree["elements"])
-        more = f" and {len(paths) - 1} more" if len(paths) > 1 else ""
-        print(
-            f"ERROR: source files are missing from the local cache: {labels}: "
-            f"{paths[0]}{more}; run bst source fetch",
-            file=sys.stderr,
+        shown = paths[0] + (f" and {len(paths) - 1} more" if len(paths) > 1 else "")
+        text = "source files are missing from the local cache"
+        ledger.fail(
+            "missing_blobs",
+            f"ERROR: {text}: {labels}: {shown}; run bst source fetch",
+            Failure(f"{text}: {shown}", "missing-blobs"),
+            entries=tree["elements"],
+            count=len({h for _, h in entries if h in missing} - counted),
         )
+        counted.update(h for _, h in entries if h in missing)
 
     def complete(group, new, running, hits):
         error = None
@@ -307,9 +314,8 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
             if missing:
                 report_missing(tree, entries)
         if error:
-            stats["search_errors"] += 1
             digests = ", ".join(tree.get("digest") or "unknown" for tree, _ in group)
-            print(f"ERROR: trees {digests}: {error}", file=sys.stderr)
+            ledger.fail("search_errors", f"ERROR: trees {digests}: {error}", error)
 
     hits = BlobHits(files_mode)
     root = tempfile.mkdtemp(prefix="bst-source-grep-blobs-", dir=farm_base())
@@ -345,13 +351,4 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
 
     emitter.out.flush()
 
-    if (
-        stats["uncached_elements"] > 0
-        or stats["unresolved_elements"] > 0
-        or stats["traversal_errors"] > 0
-        or stats["search_errors"] > 0
-        or stats["missing_blobs"] > 0
-        or stats["no_digest_elements"] > 0
-    ):
-        return 2
-    return 0 if stats["results"] > 0 else 1
+    return ledger.exit_status()

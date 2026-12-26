@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from bst_utilities._source_grep import broken, matching, origins, submodules
+from bst_utilities._source_grep.ledger import RunLedger
 
 
 class FakeReader:
@@ -97,19 +98,20 @@ def test_check_trees_warns_and_reports_without_failing(capsys):
     reader = FakeReader(
         {".gitmodules": GITMODULES, "third_party/lib/a.c": b""}, {"third_party/off"}
     )
-    args = argparse.Namespace(broken=broken.BrokenReport(), current_project=None)
-    stats = {"unstaged_submodules": 0}
+    ledger = RunLedger(broken.BrokenReport())
     original = submodules.make_index
     submodules.make_index = lambda tree, cas_dir: Index(reader)
     try:
-        submodules.check_trees({"d/1": tree}, args, stats, None)
+        submodules.check_trees({"d/1": tree}, ledger, None)
     finally:
         submodules.make_index = original
-    assert stats["unstaged_submodules"] == 2
+    assert ledger.stats["unstaged_submodules"] == 2
+    # A gap in the sources, not a failed search.
+    assert ledger.exit_status() == 1
     err = capsys.readouterr().err
     assert "WARNING: a.bst, b.bst: submodule third_party/off (https://example.org/off.git)" in err
     assert "directory is empty" in err and "directory is missing" in err
-    assert len(args.broken) == 4
+    assert len(ledger.report) == 4
     assert tree["submodules"].for_path("third_party/lib/a.c")["name"] == "lib"
 
 
@@ -374,9 +376,8 @@ def test_every_started_group_is_stopped_when_emission_fails(tmp_path, monkeypatc
         jobs=1,
         origin=False,
     )
-    stats = {k: 0 for k in ("rg_processes", "searched_blobs", "searched_files", "results")}
     with pytest.raises(BrokenPipeError):
-        search_blobs.search_blobs(trees, args, stats, str(tmp_path), Emitter())
+        search_blobs.search_blobs(trees, args, RunLedger(), str(tmp_path), Emitter())
     # The first group finished; the second, started while it was emitted, was stopped.
     assert len(procs) == 2
     assert stopped == [procs[1]]

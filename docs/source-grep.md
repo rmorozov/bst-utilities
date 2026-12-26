@@ -129,6 +129,8 @@ lists the effective toplevel option values of every option set it occurred in:
 | `subproject` | A junction's subproject could not be loaded (`--include-subprojects`) |
 | `submodule` | A submodule in `.gitmodules` was not staged; `reason` is `submodule-empty` or `submodule-missing` (see [submodules](#git-submodules)) |
 | `fetch` | Its sources could not be fetched (`--fetch-sources`) |
+| `cache` | Sources are not fully cached or their refs are unresolved; `reason` is `uncached`, `unresolved`, `missing-blobs` or `no-digest`. Not repeated for an element whose `fetch` failed |
+| `search` | A cached tree could not be read or searched; `element` is null when one rg run covered several trees |
 | `option-set` | The whole option set failed to load or was declared unsupported; `element` is null |
 
 `reason` is BuildStream's error reason in lower case (e.g. `missing-file`,
