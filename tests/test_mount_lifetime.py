@@ -70,7 +70,7 @@ def test_options_may_follow_target_and_pattern(monkeypatch, capsys):
         application.main()
     assert exc.value.code == 2
     err = capsys.readouterr().err
-    assert "cannot evaluate brace" in err
+    assert "cannot evaluate one of the content globs" in err
     assert "unrecognized arguments" not in err
 
 
@@ -192,6 +192,7 @@ def cache_check_fixture(outcomes):
     def future(request):
         h = request.root_digest.hash
         rpcs[h] = FakeRpc(errors.get(outcomes[h], outcomes[h]))
+        rpcs[h].request = request
         return rpcs[h]
 
     class Cas:
@@ -328,3 +329,14 @@ def test_unshared_single_tree_keeps_buildstream_check():
     assert source_cache.prefetch_source_cache_state([only], ctx, 2) == 0
     assert rpcs == {}
     assert cas.contains_directory(digest) == "original"
+
+
+def test_directory_only_checks_cover_a_single_tree():
+    cas, ctx, element, rpcs, calls = cache_check_fixture({"a": None})
+    only, digest = element("a")
+    checked = source_cache.prefetch_source_cache_state([only], ctx, 2, verify_files=False)
+    assert checked == 1
+    assert rpcs["a"].request.fetch_file_blobs is False
+    # BuildStream's own call, which verifies every file blob, is not needed.
+    assert cas.contains_directory(digest) is True
+    assert calls == []

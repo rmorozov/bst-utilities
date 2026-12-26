@@ -287,6 +287,24 @@ trailing `/` in `--glob`, or a plain `--glob` after a negated one, where rg's la
 match wins. `auto` uses FUSE for them and `--backend cas` refuses them.
 `--backend fuse` restores the previous behavior for any search.
 
+## Incomplete caches
+
+Before a search, casd confirms that every directory record of each selected tree is
+present; an element that lacks one is reported as not cached and the exit status is
+2. File contents are checked only when a search reads them:
+
+- A filename search reads none, so it can list a file whose contents are missing
+  from the cache.
+- A content search reports the element and path of each missing file it needed,
+  prints the other matches and exits with status 2. Files its filters skip are not
+  checked.
+- `--backend fuse`, `--fetch-sources` and a configured remote cache check every
+  file up front.
+
+A search therefore no longer marks every file it selects as recently used in casd.
+With a cache quota, casd can evict files that are only searched, never built, sooner
+than before. Use `bst source fetch` to confirm or restore complete sources.
+
 ## Git submodules
 
 A source plugin that checks out submodules stages their files into the same

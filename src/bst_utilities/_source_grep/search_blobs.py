@@ -264,18 +264,49 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
         hits.searched.update(new)
         return group, list(new)
 
-    def complete(group, running, hits):
+    # Blobs rg could not open because they are gone from the CAS.
+    missing = set()
+
+    def note_missing(new, error):
+        """Record the group's missing blobs; return the rest of rg's error, if any."""
+        absent = {
+            h for h in new if not os.path.exists(os.path.join(objects_dir, h[:2], h[2:]))
+        } - missing
+        if not absent:
+            return str(error)
+        missing.update(absent)
+        stats["missing_blobs"] += len(absent)
+        other = [
+            line for line in str(error).splitlines() if "No such file or directory" not in line
+        ]
+        return "\n".join(other)
+
+    def report_missing(tree, entries):
+        paths = [path for path, h in entries if h in missing]
+        if not paths:
+            return
+        labels = ", ".join(entry["label"] for entry in tree["elements"])
+        more = f" and {len(paths) - 1} more" if len(paths) > 1 else ""
+        print(
+            f"ERROR: source files are missing from the local cache: {labels}: "
+            f"{paths[0]}{more}; run bst source fetch",
+            file=sys.stderr,
+        )
+
+    def complete(group, new, running, hits):
         error = None
         if running is not None:
             try:
                 running.finish(hits)
             except processes.SearchError as exc:
-                error = exc
+                error = note_missing(new, exc)
         # Like the FUSE backend, emit what rg produced before its failure.
         for tree, entries in group:
             stats["searched_files"] += len(entries)
             emit_tree(tree, entries, hits)
-        if error is not None:
+            if missing:
+                report_missing(tree, entries)
+        if error:
             stats["search_errors"] += 1
             digests = ", ".join(tree.get("digest") or "unknown" for tree, _ in group)
             print(f"ERROR: trees {digests}: {error}", file=sys.stderr)
@@ -297,7 +328,7 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
                     stats["searched_blobs"] += len(new)
                     running = GroupSearch(rg_cmd, make_farm(root, objects_dir, new), files_mode)
                     started.append(running)
-                current = (group, running)
+                current = (group, new, running)
             # The previous group's rg ran while this one was gathered.
             if previous is not None:
                 pending, previous = previous, None
@@ -319,6 +350,7 @@ def search_blobs(trees, args, stats, cas_dir, emitter):
         or stats["unresolved_elements"] > 0
         or stats["traversal_errors"] > 0
         or stats["search_errors"] > 0
+        or stats["missing_blobs"] > 0
         or stats["no_digest_elements"] > 0
     ):
         return 2

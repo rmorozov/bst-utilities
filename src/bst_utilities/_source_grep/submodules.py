@@ -94,7 +94,9 @@ class CasTreeReader:
                         return f.read()
                 except FileNotFoundError:
                     # casd does not store the empty blob.
-                    return b"" if node.digest.size_bytes == 0 else None
+                    if node.digest.size_bytes == 0:
+                        return b""
+                    raise
         return None
 
     def dir_state(self, rel):

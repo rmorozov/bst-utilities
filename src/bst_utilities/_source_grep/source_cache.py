@@ -118,9 +118,12 @@ def load_source_directory(element):
     return files, "ok", None
 
 
-def prefetch_source_cache_state(elements, ctx, workers, shared=False):
+def prefetch_source_cache_state(elements, ctx, workers, shared=False, verify_files=True):
     """
     Answer BuildStream's per-element source cache checks from concurrent ones.
+
+    With `verify_files` off, casd checks each tree's Directory records only, for
+    searches that notice a missing file blob when they read it.
 
     ElementSources.query_cache() verifies each tree with a casd FetchTree call
     that stats every file blob; done serially per element it dominates load on
@@ -165,15 +168,16 @@ def prefetch_source_cache_state(elements, ctx, workers, shared=False):
             if results is None or key not in results:
                 digests[key] = proto.files
 
-    # A single load gains no concurrency from one tree; shared loads still
+    # A single full check gains no concurrency from one tree; shared loads still
     # record it so later option sets do not check it again.
-    if len(digests) < (1 if shared else 2):
+    if len(digests) < (1 if shared or not verify_files else 2):
         return 0
 
     def start(digest):
         request = local_cas_pb2.FetchTreeRequest()
         request.root_digest.CopyFrom(digest)
-        request.fetch_file_blobs = True  # same as BuildStream without a remote cache
+        # True is what BuildStream asks for without a remote cache.
+        request.fetch_file_blobs = verify_files
         return local_cas.FetchTree.future(request)
 
     installed = results is not None

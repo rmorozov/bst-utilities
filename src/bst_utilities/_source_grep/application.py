@@ -624,6 +624,9 @@ def _search(args) -> int:
                         ctx,
                         min(source_cache.CACHE_CHECK_WORKERS, 2 * (os.cpu_count() or 1)),
                         shared=args.all_options,
+                        # Direct CAS searches notice a missing file blob when they
+                        # need it; a mount or an explicit fetch wants whole trees.
+                        verify_files=use_fuse or args.fetch_sources,
                     )
                     stats["cache_check_seconds"] += time.monotonic() - phase_start
                     phase_start = time.monotonic()
