@@ -17,7 +17,8 @@
     ],
     "depends_on": [
       "BSG-016",
-      "BSG-045"
+      "BSG-045",
+      "BSG-047"
     ],
     "evidence": [
       "Architecture review 2026-12-26 of main 553cfba.",

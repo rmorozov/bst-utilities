@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "task": {
+    "id": "BSG-047",
+    "tool": "bst-source-grep",
+    "title": "Explain the -l count difference between CAS and FUSE on freedesktop-sdk",
+    "area": "correctness",
+    "priority": "P2",
+    "status": "ready",
+    "effort": "S",
+    "problem": "On freedesktop-sdk sdk.bst, -l -F Copyright returned 741,825 files from CAS blobs in December 2026 and 741,814 through FUSE in October 2026. Filename and matching-line counts are equal, so a few files are treated differently, or the two runs differ in some other way.",
+    "proposal": "Run both backends on the same fetched project, compare the sorted file lists, and trace each differing file to its cause. Decide which result is right and add a regression fixture.",
+    "acceptance": [
+      "The differing files and the cause are recorded, or the same-cache comparison shows no difference.",
+      "If the CAS result is wrong, it is fixed with a regression test; if FUSE was wrong, the documentation says so."
+    ],
+    "depends_on": [
+      "BSG-035"
+    ],
+    "evidence": [
+      "CAS: https://github.com/rmorozov/bst-utilities/actions/runs/51978913842. FUSE: https://github.com/rmorozov/bst-utilities/actions/runs/37357218999.",
+      "Not reproduced locally: both backends list the same 2,306 of 11,156 real files (430 MiB, binaries included) and the same files of a fixture with the first NUL at 20 different offsets."
+    ]
+  }
+}

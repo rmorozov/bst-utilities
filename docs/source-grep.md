@@ -438,8 +438,13 @@ medians were: find with a warm index 32 s (24 s of it project load), without one
 63-68 s at 1.64 GiB peak RSS, and a no-match content scan 326 s (282 s search,
 13 s releases). After BSG-013, BSG-021 and BSG-024: find with a warm index
 24 s, without one 28 s at 120 MiB, and the same scan 239 s with `--jobs 4`
-(374 s with `--jobs 1`). Load is now 17.5-20 s, of which 1.4 s is project
-load and the rest casd verifying the ~600k file blobs of 468 trees.
+(374 s with `--jobs 1`). Before
+direct searches stopped verifying file blobs, load took 17.5-20 s, of which 1.4 s was
+project load and the rest casd verifying the ~600k file blobs of 468 trees. Checking
+only directory records takes 2.3 s of a 3.4 s load
+([December 2026 run](https://github.com/rmorozov/bst-utilities/actions/runs/51978913842)), against 15.9 s of cache checks
+for FUSE in the same run. The first search after a fetch is slower: checking
+directories from a cold page cache took 20 s.
 
 See [the task registry](tasks/README.md) for prioritized next steps, including
 benchmarking, module boundaries, bounded mounts and improved diagnostics.
