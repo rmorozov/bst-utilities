@@ -79,13 +79,16 @@ reported, so a few bad recipes cost a few extra passes, not one per recipe.
 | `-j / --jobs N` | rg threads for CAS content search; trees mounted and searched concurrently with FUSE. Default min(4, CPUs). With FUSE, `1` streams each tree's output as rg produces it. |
 | `--stats`, `--traceback` | Diagnostics to stderr. Stats include per-phase load, mount, search and cleanup time, peak mounts, search jobs, buildbox-fuse/rg process counts, files and distinct blobs searched from CAS, and unstaged submodules. With FUSE and more than one job, phase times are summed across trees and can exceed the total. |
 
-Filename globs support `*`, `?`, character classes and `**`. A pattern with no
-slash matches the basename at any depth; slash patterns match the entire
-relative path. Quote globs in the shell. Filename search only emits regular
+Globs support `*`, `?`, `**` as a whole path component, character classes and
+brace alternatives such as `*.{c,h}`. A pattern with no slash matches the basename
+at any depth; slash patterns match the entire relative path, and a leading `/`
+anchors a name at the source root. `--glob '!x'` is an exclude, and an exclude
+ending in `/` matches directories only. Write `[*]` or `[{]` for a literal special
+character. In filename search, any glob outside this subset (backslash escapes,
+nested or empty braces, malformed classes, `a**/x`) is refused with exit status 2
+instead of being read as something else. Quote globs in the shell. Filename search only emits regular
 files, including hidden files, excluding `.git` entries and symlinks. Content
-filters use ripgrep's glob syntax, which additionally supports brace alternation
-and negative include patterns; these extensions are not implemented by the
-filename matcher. `-F`, `-n`, `-l` and `--binary-files` affect content search.
+filters follow ripgrep's glob rules (see [content search](#content-search-from-cas-blobs)). `-F`, `-n`, `-l` and `--binary-files` affect content search.
 
 Text output is `element:path:text` (with `-n`, `element:path:line:text`) or
 `element:path` for file results. Origins add the source id before the path.
@@ -274,14 +277,15 @@ in tree order, files in CAS order (sorted files, then subdirectories); FUSE emit
 a tree's files in rg's walk order. Output of each group appears once its rg run
 finishes, not line by line.
 
-The filters are evaluated by this tool, which matches rg for `*`, `?`, `**` and
-character classes, with `**` only as a whole path component (tests compare both
-on the same tree). Globs using brace alternation, backslash escapes, `**` inside a
-component (`a**/*.c`), a character class other than letters, digits, `_`, `.` and
-ascending ranges of them (optionally negated), including malformed ones such as
-`[abc` that rg rejects, a leading `/` or `./`, a trailing `/`, or a negated
-`--glob '!x'` need rg's own matcher: `auto` uses FUSE for them and `--backend cas`
-refuses them. `--backend fuse` restores the previous behavior for any search.
+The filters are evaluated by this tool for the glob subset described above, with
+results equal to rg's (tests compare both on generated globs). A few forms need rg's
+own matcher: backslash escapes, `**` inside a component (`a**/*.c`), nested or
+empty braces, a class with characters other than letters, digits, spaces and
+`_.*?{}[+@=%#~`, malformed classes such as `[abc` that rg rejects, a negated class
+after other characters (`a[!b]`, which rg lets match `/`), a leading `./`, a
+trailing `/` in `--glob`, or a plain `--glob` after a negated one, where rg's last
+match wins. `auto` uses FUSE for them and `--backend cas` refuses them.
+`--backend fuse` restores the previous behavior for any search.
 
 ## Git submodules
 

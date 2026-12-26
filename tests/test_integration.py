@@ -1084,10 +1084,11 @@ def test_blob_search_matches_fuse_and_searches_shared_blobs_once(review_project)
         assert result.returncode == 2, result.stderr
         assert "error parsing glob" in result.stderr, result.stderr
         assert not result.stdout
-    # Brace globs need rg's own matcher: auto picks FUSE.
-    result = p.search("versions.bst", "needle", "--glob", "*.{c,txt}", "--stats")
-    assert result.returncode == 0, result.stderr
-    assert re.search(r"fuse processes:\s+2\b", result.stderr), result.stderr
+    # Brace globs are evaluated directly; escapes need rg's own matcher (FUSE).
+    for glob, fuse in (("*.{c,txt}", 0), ("\\*.c", 2)):
+        result = p.search("versions.bst", "needle", "--glob", glob, "--stats")
+        assert result.returncode == (1 if fuse else 0), result.stderr
+        assert re.search(rf"fuse processes:\s+{fuse}\b", result.stderr), result.stderr
 
 
 @pytest.mark.integration

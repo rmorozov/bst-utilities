@@ -64,7 +64,7 @@ def test_options_may_follow_target_and_pattern(monkeypatch, capsys):
     monkeypatch.setattr(
         sys,
         "argv",
-        ["bst-source-grep", "x.bst", "-n", "pat", "--backend", "cas", "--glob", "{a,b}"],
+        ["bst-source-grep", "x.bst", "-n", "pat", "--backend", "cas", "--glob", "a\\*"],
     )
     with pytest.raises(SystemExit) as exc:
         application.main()

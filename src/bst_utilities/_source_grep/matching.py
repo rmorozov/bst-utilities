@@ -54,7 +54,7 @@ def _compile_glob(pattern: str):
         elif c == "[":
             j = i + 1
 
-            if j < n and normalized[j] == "!":
+            if j < n and normalized[j] in "!^":
                 j += 1
 
             if j < n and normalized[j] == "]":
@@ -68,10 +68,12 @@ def _compile_glob(pattern: str):
                 i += 1
             else:
                 inner = normalized[i + 1 : j]
-                if inner.startswith("!"):
-                    inner = "^" + inner[1:]
+                if inner[:1] in ("!", "^"):
+                    # Like `*` and `?`, a negated class stays in its component.
+                    inner = "^/" + inner[1:]
 
-                parts.append(f"[{inner}]")
+                # Unescaped, a nested "[" makes re warn about future set syntax.
+                parts.append("[" + inner.replace("[", "\\[") + "]")
                 i = j + 1
 
         else:
@@ -96,12 +98,20 @@ def make_find_matcher(pattern: str):
         foo.psl
         foo*
     """
+    alternatives = expand_braces(pattern)
+    if alternatives is not None and len(alternatives) > 1:
+        matchers = [make_find_matcher(p) for p in alternatives]
+        return lambda path: any(m(path) for m in matchers)
+    if alternatives:
+        pattern = alternatives[0]
+
     normalized = _normalize_glob_pattern(pattern)
 
     if not normalized:
         return lambda _path: False
 
-    has_slash = "/" in normalized
+    # A leading slash anchors even a single component at the tree root.
+    has_slash = "/" in normalized or pattern.startswith(("/", "./"))
 
     # Fast exact basename match: foo.psl
     if not has_slash and not any(ch in normalized for ch in "*?["):
@@ -131,26 +141,48 @@ def make_find_matcher(pattern: str):
 
     regex, normalized = _compile_glob(pattern)
 
-    if "/" in normalized:
+    if has_slash:
         return lambda path: bool(regex.match(path))
 
     return lambda path: bool(regex.match(path.rsplit("/", 1)[-1]))
 
 
+def split_globs(args):
+    """(includes, excludes) without `!`: a negated --glob is an exclude."""
+    includes = [g for g in args.glob if not g.startswith("!")]
+    excludes = [g[1:] for g in args.glob if g.startswith("!")]
+    excludes += [g.removeprefix("!") for g in args.exclude]
+    return includes, excludes
+
+
+def _make_exclude_matcher(excludes):
+    """Whether a path or one of its ancestors is excluded; `dir/` matches ancestors only."""
+    matchers = [(make_find_matcher(g), g.endswith("/")) for g in excludes]
+
+    def excluded(path, parts):
+        ancestors = ["/".join(parts[:i]) for i in range(1, len(parts))]
+        return any(
+            any(m(p) for p in ancestors) or (not directory_only and m(path))
+            for m, directory_only in matchers
+        )
+
+    return excluded
+
+
 def make_path_filter(args):
     """Shared filename filtering for CAS and FUSE; excludes win."""
     find = make_find_matcher(args.find.lower() if args.ignore_case else args.find)
-    includes = [make_find_matcher(g) for g in args.glob]
-    excludes = [make_find_matcher(g.lstrip("!")) for g in args.exclude]
+    include_globs, exclude_globs = split_globs(args)
+    includes = [make_find_matcher(g) for g in include_globs]
+    excluded = _make_exclude_matcher(exclude_globs)
 
     def accepted(path):
         parts = path.split("/")
-        ancestors = ["/".join(parts[:i]) for i in range(1, len(parts))]
         return (
             ".git" not in parts
             and find(path.lower() if args.ignore_case else path)
             and (not includes or any(m(path) for m in includes))
-            and not any(m(p) for m in excludes for p in [path, *ancestors])
+            and not (exclude_globs and excluded(path, parts))
         )
 
     return accepted
@@ -163,8 +195,9 @@ def make_content_filter(args):
     Equal to rg's own evaluation for globs that blob_search_supported()
     accepts; `.git` entries are excluded like the FUSE backend's `!**/.git/**`.
     """
-    includes = [make_find_matcher(g) for g in args.glob]
-    excludes = [make_find_matcher(g[1:] if g.startswith("!") else g) for g in args.exclude]
+    include_globs, exclude_globs = split_globs(args)
+    includes = [make_find_matcher(g) for g in include_globs]
+    excluded = _make_exclude_matcher(exclude_globs)
 
     def accepted(path):
         parts = path.split("/")
@@ -172,47 +205,120 @@ def make_content_filter(args):
             return False
         if includes and not any(m(path) for m in includes):
             return False
-        if excludes:
-            ancestors = ["/".join(parts[:i]) for i in range(1, len(parts))]
-            if any(m(p) for m in excludes for p in [path, *ancestors]):
-                return False
-        return True
+        return not (exclude_globs and excluded(path, parts))
 
     return accepted
 
 
-# Braces and escapes, and anchoring or directory-only slashes, which
-# _normalize_glob_pattern() would strip.
-UNSUPPORTED_CONTENT_GLOB = re.compile(r"[{}\\]|^\.?/|/$")
+_GLOB_CLASS = re.compile(r"\[[!^]?[^\]]*\]")
+
+
+def _mask_classes(pattern):
+    """`pattern` with every character class blanked, at unchanged positions."""
+    return _GLOB_CLASS.sub(lambda m: "x" * len(m.group()), pattern)
+
+
+def expand_braces(pattern):
+    """
+    The patterns `{a,b}` groups stand for, [pattern] without any, or None for
+    groups this module does not read like rg: nested or unbalanced ones, an
+    empty alternative, or a slash inside a group.
+    """
+    masked = _mask_classes(pattern)
+    start = masked.find("{")
+    if start < 0:
+        return None if "}" in masked else [pattern]
+    end = masked.find("}", start)
+    group = masked[start + 1 : end]
+    if end < 0 or "}" in masked[:start] or "{" in group or "/" in group:
+        return None
+    tails = expand_braces(pattern[end + 1 :])
+    if tails is None:
+        return None
+    alternatives = []
+    position = start + 1
+    for length in map(len, group.split(",")):
+        if not length:
+            return None
+        alternatives.append(pattern[position : position + length])
+        position += length + 1
+    return [pattern[:start] + a + tail for a in alternatives for tail in tails]
+
+
+def glob_problem(pattern, *, exclude=False):
+    """
+    Why this module cannot evaluate a glob (without its `!`), or None.
+
+    What passes is evaluated like rg, except that a negated class never matches
+    `/` here (see blob_search_supported()): `*`, `?`, `**` as a whole path
+    component, plain character classes, `{a,b}`, a leading `/`, and in
+    excludes a trailing `/` for directories only.
+    """
+    if "\\" in pattern:
+        return "backslash escapes are not supported; use a class such as [*] for a literal"
+    if pattern.startswith("!"):
+        return "a leading ! is not supported here"
+    if pattern.endswith("/") and not exclude:
+        return "a trailing / matches directories, but only files are searched; use DIR/**"
+    if pattern and not pattern.strip("/"):
+        return "it names no file"
+    if not _plain_classes(pattern):
+        return "unsupported or malformed character class"
+    alternatives = expand_braces(pattern)
+    if alternatives is None:
+        return "nested, unbalanced or empty {} alternatives, or a / inside them"
+    if _partial_double_star(pattern) or any(
+        p.count("**") != pattern.count("**") for p in alternatives
+    ):
+        return "** must be a whole path component"
+    return None
+
+
+def find_glob_problem(args):
+    """The first filename-search glob that cannot be evaluated, as a message, or None."""
+    checks = [("--find", args.find, args.find, False)]
+    checks += [("--glob", g, g.removeprefix("!"), g.startswith("!")) for g in args.glob]
+    checks += [("--exclude", g, g.removeprefix("!"), True) for g in args.exclude]
+    for option, given, pattern, exclude in checks:
+        problem = glob_problem(pattern, exclude=exclude)
+        if problem is not None:
+            return f"{option} {given!r}: {problem}"
+    return None
+
+
+_INNER_NEGATED_CLASS = re.compile(r"[^/]\[[!^]")
 
 
 def blob_search_supported(args):
     """
-    Whether every content glob is in the subset this module evaluates exactly
-    like rg: `*`, `?`, `**` as a whole path component, character classes. Brace alternation, escapes and
-    negated include globs (`--glob '!x'`), leading `/` or `./` and
-    trailing `/` need rg's own matcher (FUSE).
+    Whether every content glob is one this module evaluates exactly like rg;
+    others need rg's own matcher (FUSE). rg lets the last matching glob win, so
+    a negated --glob equals an exclude only after every plain one; it does not
+    read a leading `./` as the tree root; and it lets a negated class match `/`,
+    which only cannot happen at the start of a component.
     """
-    if any(g.startswith("!") for g in args.glob):
+    negated = [g.startswith("!") for g in args.glob]
+    if negated != sorted(negated):
         return False
-    patterns = list(args.glob) + [g[1:] if g.startswith("!") else g for g in args.exclude]
+    includes, excludes = split_globs(args)
     return not any(
-        UNSUPPORTED_CONTENT_GLOB.search(g)
-        or g.startswith("!")
-        or _partial_double_star(g)
-        or not _plain_classes(g)
-        for g in patterns
+        g.startswith("./")
+        or glob_problem(g, exclude=exclude) is not None
+        or any(_INNER_NEGATED_CLASS.search(p) for p in expand_braces(g))
+        for globs, exclude in ((includes, False), (excludes, True))
+        for g in globs
     )
 
 
-_CLASS_ITEM = re.compile(r"[A-Za-z0-9_.](?:-[A-Za-z0-9_.])?")
+# `*`, `?`, `[`, `{` and `}` are literal inside a class, the way to quote them.
+_CLASS_ITEM = re.compile(r"[A-Za-z0-9_.](?:-[A-Za-z0-9_.])?|[*?{}\[+@=%#~ ]")
 
 
 def _plain_classes(pattern):
     """
     Whether every `[...]` is a class this matcher and rg read the same way:
-    an optional `!`/`^`, then letters, digits, `_` and `.`, or ascending
-    ranges of them. rg rejects an unclosed class or a descending range, which
+    an optional `!`/`^`, then plain characters or ascending ranges of letters,
+    digits, `_` and `.`. rg rejects an unclosed class or a descending range, which
     this matcher would read literally, and treats `]`, `-`, `/` and POSIX
     classes in its own way; those go to rg itself (FUSE), which reports them.
     """

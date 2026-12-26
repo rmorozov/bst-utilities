@@ -6,7 +6,7 @@
     "title": "Make filename glob limitations explicit and tested",
     "area": "usability",
     "priority": "P1",
-    "status": "ready",
+    "status": "done",
     "effort": "S",
     "problem": "Filename matching implements a smaller glob dialect than rg; brace and negative include syntax can silently mean something different.",
     "proposal": "Define a shared documented subset and reject unsupported filename patterns clearly; decide whether full parity is worth an added library after differential tests.",
@@ -16,6 +16,9 @@
       "CAS and FUSE filename modes agree for the supported subset."
     ],
     "depends_on": [],
-    "evidence": []
+    "evidence": [
+      "Architecture review 2026-12-26: --find '*.{c,h}' found nothing, --glob '!*.md' hid every file and --exclude '*.{c,h}' excluded nothing, all without an error.",
+      "Branch claude/project-thread-fa7or0: braces, negated --glob, leading / and directory-only excludes are evaluated for filename and content search; other forms are refused for filenames. test_filename_glob_contract, test_unsupported_filename_globs_are_refused and test_generated_content_globs_agree_with_ripgrep; a wider local run compared 2,800 generated glob sets with rg 14.1.0 without a difference."
+    ]
   }
 }

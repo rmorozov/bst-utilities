@@ -154,12 +154,21 @@ def content_args(globs=(), excludes=()):
     [
         ([], [], True),
         (["*.c", "src/**", "[!a]?.h"], ["!build/**", "*.o"], True),
-        (["*.{c,h}"], [], False),
-        (["!*.c"], [], False),
+        (["*.{c,h}"], [], True),
+        (["!*.c"], [], True),
         (["\\*.c"], [], False),
-        (["/top.c"], [], False),
+        (["/top.c"], [], True),
         (["./top.c"], [], False),
-        ([], ["build/"], False),
+        ([], ["build/"], True),
+        (["build/"], [], False),
+        (["!a.c", "*.c"], [], False),
+        (["*.c", "!a.c"], [], True),
+        (["*.{c,{h,cc}}"], [], False),
+        (["*.{c,}"], [], False),
+        (["{a,b/c}"], [], False),
+        (["a}"], [], False),
+        (["x/{*,a}*"], [], False),
+        (["x[!a]"], [], False),
         (["a**/*.c"], [], False),
         ([], ["a**/*.c"], False),
         (["x/**y"], [], False),
@@ -227,6 +236,40 @@ def test_content_filter_agrees_with_ripgrep(tmp_path):
             listed = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True).stdout
             expected = sorted(p.removeprefix("./") for p in listed.split())
             assert sorted(p for p in tree if accepted(p)) == expected, (inc, exc)
+
+
+@pytest.mark.skipif(shutil.which("rg") is None, reason="rg is not installed")
+def test_generated_content_globs_agree_with_ripgrep(tmp_path):
+    import random
+
+    tree = ["a.c", "a.h", "ab.c", "src/a.c", "src/m.cc", "src/a/b.c", "build/x.o", "x/build"]
+    tree += ["x/build2/y.c", "build.c", "x/src/a.c", "a/a.c", "a/b/c.c", "we*rd.c", "br{ace.c"]
+    tree += ["sq[1.c", ".hid/a.c", "x/a/.h.c", "sp ace.h"]
+    for rel in tree:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x\n")
+    parts = ["*", "?", "a", "b", "src", "build", "x", "**", "/", "/", ".c", ".h", "{c,h}"]
+    parts += ["{a,b}", "{src,x}", "{*,a}", "[a-c]", "[!a]", "[*]", "[{]", "[[]", "{a.c,*.h}"]
+    rng = random.Random(16)
+
+    def pattern():
+        return "".join(rng.choice(parts) for _ in range(rng.randint(1, 5)))
+
+    checked = 0
+    while checked < 300:
+        globs = [rng.choice(["", "", "!"]) + pattern() for _ in range(rng.randint(0, 2))]
+        excludes = [pattern() + rng.choice(["", "/"]) for _ in range(rng.randint(0, 1))]
+        args = content_args(globs, excludes)
+        if any("//" in g for g in globs + excludes) or not matching.blob_search_supported(args):
+            continue
+        checked += 1
+        cmd = ["rg", "--files", "--hidden", "--no-ignore"]
+        for g in globs + [f"!{g}" for g in excludes]:
+            cmd += ["--glob", g]
+        listed = subprocess.run([*cmd, "."], cwd=tmp_path, capture_output=True, text=True).stdout
+        accepted = matching.make_content_filter(args)
+        expected = sorted(line.removeprefix("./") for line in listed.splitlines())
+        assert sorted(p for p in tree if accepted(p)) == expected, (globs, excludes)
 
 
 def test_blob_matches_stream_through_the_spool_one_record_at_a_time(monkeypatch):
