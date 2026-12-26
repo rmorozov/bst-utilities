@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "task": {
+    "id": "BSG-045",
+    "tool": "bst-source-grep",
+    "title": "Separate the request, run state and tree records",
+    "area": "maintainability",
+    "priority": "P2",
+    "status": "ready",
+    "effort": "M",
+    "problem": "The argparse namespace carries both the user's request and state written during the run (pins, load_errors, current_project, broken), trees and elements are untyped dictionaries with two shapes, and the 315-line _search() mixes loading, backend choice and cleanup.",
+    "proposal": "Keep the parsed request read-only, move run state to its own object, use dataclasses for trees and element entries with one shape for plain and --all-options runs, collect origin metadata while cataloguing, and split _search() into load, catalogue and search steps.",
+    "acceptance": [
+      "No module writes to the parsed arguments after cli.parse_args().",
+      "The CAS filename and content backends hold no BuildStream element or directory objects when the CAS layout is known.",
+      "CLI, output, ordering and exit statuses are unchanged; peak RSS on the default benchmark does not grow materially."
+    ],
+    "depends_on": [
+      "BSG-011",
+      "BSG-044"
+    ],
+    "evidence": [
+      "Architecture review 2026-12-26 of main 553cfba."
+    ]
+  }
+}

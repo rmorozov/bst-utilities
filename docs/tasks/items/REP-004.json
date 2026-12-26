@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "task": {
+    "id": "REP-004",
+    "tool": "repository",
+    "title": "Make the agent workflow load automatically in Claude Code",
+    "area": "workflow",
+    "priority": "P2",
+    "status": "done",
+    "effort": "S",
+    "problem": "AGENTS.md defines the agent work loop, but Claude Code reads CLAUDE.md, so its sessions may start without those rules.",
+    "proposal": "Add a CLAUDE.md that imports AGENTS.md, so there is one source of rules.",
+    "acceptance": [
+      "CLAUDE.md imports AGENTS.md and adds no second copy of its rules."
+    ],
+    "depends_on": [
+      "REP-003"
+    ],
+    "evidence": [
+      "Branch claude/project-thread-fa7or0: CLAUDE.md contains only the import and a pointer to the task registry."
+    ]
+  }
+}

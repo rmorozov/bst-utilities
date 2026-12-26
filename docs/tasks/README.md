@@ -66,12 +66,13 @@ performance claim. Reprioritize after benchmarks or user feedback.
    content scan spends 282 s in one rg at a time plus 13 s of releases.
 3. **BSG-013, then BSG-021 and BSG-024.** Memory first (bounded, small change),
    then the pool for content scans and load-phase profiling.
-4. **BSG-011 and BSG-016: establish boundaries and glob contracts.** The private
-   BuildStream adapter and differential matcher tests reduce regression risk;
-   BSG-024 depends on the adapter. Preserve CLI and result contracts while
-   optimizing. Choose **BSG-014** (byte-bounded output) when output volume matters.
-5. Deliver **BSG-015 / BSG-019** for diagnosis and recipes, then **BSG-017 / BSG-018**
-   for early result limits and explicit cache management.
+4. **Architecture review (December 2026).** BSG-016 (one glob contract), BSG-043
+   (verify blobs when read), BSG-044 (one place for exit status), then BSG-011 and
+   BSG-045 (BuildStream boundary and typed state). BSG-046 (retire FUSE) waits for a
+   decision about `--keep-mounts`.
+5. Choose **BSG-014** (byte-bounded output) when output volume matters. Deliver
+   **BSG-015 / BSG-019** for diagnosis and recipes, then **BSG-017 / BSG-018** for
+   early result limits and explicit cache management.
 
-The registry keeps ten follow-up tasks separate from the review fixes. The next
-work can be selected by acceptance criteria rather than another broad rewrite.
+The next work can be selected by acceptance criteria rather than another broad
+rewrite.

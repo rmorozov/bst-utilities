@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "task": {
+    "id": "BSG-044",
+    "tool": "bst-source-grep",
+    "title": "Decide completeness and exit status in one place",
+    "area": "maintainability",
+    "priority": "P1",
+    "status": "ready",
+    "effort": "S",
+    "problem": "The application and all three backends each compute the exit status from their own list of counters, so a new failure type can be printed and counted but missed by one of them. Uncached elements, unresolved refs and search failures never reach --report-broken.",
+    "proposal": "Add one run ledger that prints a failure, counts it, adds it to the broken report and derives the final exit status. Backends only search and report failures.",
+    "acceptance": [
+      "Exit statuses 0, 1, 2, 130 and 141 are unchanged for the existing regression tests.",
+      "No backend computes an exit status; one table lists the failures that make a search incomplete.",
+      "Uncached and unresolved elements appear in --report-broken with their option sets."
+    ],
+    "depends_on": [
+      "BSG-034"
+    ],
+    "evidence": [
+      "Architecture review 2026-12-26 of main 553cfba."
+    ]
+  }
+}

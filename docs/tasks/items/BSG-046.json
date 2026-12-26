@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "task": {
+    "id": "BSG-046",
+    "tool": "bst-source-grep",
+    "title": "Deprecate and then remove the FUSE backend",
+    "area": "maintainability",
+    "priority": "P3",
+    "status": "blocked",
+    "effort": "M",
+    "problem": "Direct CAS search is the default, yet mounts.py, discovery.py and search_fuse.py (667 lines) and mounted variants in origins.py and ripgrep.py remain for rare globs, --backend fuse and --keep-mounts, and content features must be checked on both backends.",
+    "proposal": "Blocked on a maintainer decision about --keep-mounts, which exposes source trees for browsing. Then announce the deprecation for one release, refuse the remaining rare globs clearly, replace the FUSE reference in tests with rg over a plain checkout, and remove the backend.",
+    "acceptance": [
+      "The --keep-mounts use is dropped or moved to a separate command by an explicit decision.",
+      "Every glob the direct search cannot evaluate fails with an actionable message before searching.",
+      "Content results are compared with rg over a plain checkout, and no code or CI step needs /dev/fuse."
+    ],
+    "depends_on": [
+      "BSG-016",
+      "BSG-045"
+    ],
+    "evidence": [
+      "Architecture review 2026-12-26 of main 553cfba."
+    ]
+  }
+}
