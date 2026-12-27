@@ -209,15 +209,13 @@ def cache_check_fixture(outcomes):
 
     def element(h):
         files = remote_execution_pb2.Digest(hash=h, size_bytes=1)
-        cache = SimpleNamespace(load_proto=lambda accessor: SimpleNamespace(files=files))
-        accessor = SimpleNamespace(
-            get_files=lambda: None,
+        cache = SimpleNamespace(load_proto=lambda sources: SimpleNamespace(files=files))
+        sources = SimpleNamespace(
             update_resolved_state=lambda: None,
             is_resolved=lambda: True,
             _elementsourcescache=cache,
-            sources=[object()],
         )
-        return SimpleNamespace(_sources=accessor), files
+        return SimpleNamespace(_Element__sources=sources, sources=lambda: [object()]), files
 
     cas = Cas()
     return cas, SimpleNamespace(get_cascache=lambda: cas), element, rpcs, calls

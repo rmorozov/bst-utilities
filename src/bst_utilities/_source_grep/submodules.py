@@ -56,78 +56,6 @@ def parse_gitmodules(text):
     return result
 
 
-class CasTreeReader:
-    """Read single files and directory states of a tree from CAS Directory records."""
-
-    def __init__(self, cas_dir, digest):
-        self.cas_dir = cas_dir
-        self.digest = digest
-        self.dirs = {}
-
-    def _directory(self, rel):
-        if rel in self.dirs:
-            return self.dirs[rel]
-        if not rel:
-            message = cas.read_directory(self.cas_dir, self.digest.hash)
-        else:
-            parent_rel, _, name = rel.rpartition("/")
-            parent = self._directory(parent_rel)
-            message = None
-            if parent is not None:
-                for node in parent.directories:
-                    if node.name == name:
-                        message = cas.read_directory(self.cas_dir, node.digest.hash)
-                        break
-        self.dirs[rel] = message
-        return message
-
-    def read_file(self, rel):
-        parent_rel, _, name = rel.rpartition("/")
-        parent = self._directory(parent_rel)
-        if parent is None:
-            return None
-        for node in parent.files:
-            if node.name == name:
-                h = node.digest.hash
-                path = f"{self.cas_dir}/objects/{h[:2]}/{h[2:]}"
-                try:
-                    with open(path, "rb") as f:
-                        return f.read()
-                except FileNotFoundError:
-                    # casd does not store the empty blob.
-                    if node.digest.size_bytes == 0:
-                        return b""
-                    raise
-        return None
-
-    def dir_state(self, rel):
-        message = self._directory(rel)
-        if message is None:
-            return "missing"
-        if not (message.files or message.directories or message.symlinks):
-            return "empty"
-        return "present"
-
-
-class DirectoryReader:
-    """The same through BuildStream's Directory API, when the CAS layout is unknown."""
-
-    def __init__(self, directory):
-        self.directory = directory
-
-    def read_file(self, rel):
-        if not self.directory.isfile(rel, follow_symlinks=False):
-            return None
-        with self.directory.open_file(rel, mode="rb") as f:
-            return f.read()
-
-    def dir_state(self, rel):
-        if not self.directory.isdir(rel, follow_symlinks=False):
-            return "missing"
-        sub = self.directory.open_directory(rel)
-        return "present" if next(iter(sub.list_relative_paths()), None) else "empty"
-
-
 class SubmoduleIndex:
     """
     Submodules declared by a tree's .gitmodules files, nested ones included.
@@ -175,15 +103,6 @@ class SubmoduleIndex:
         return [m for m in self.modules if m["state"] != "present"]
 
 
-def make_index(tree, cas_dir):
-    digest = tree.get("digest_obj")
-    if cas_dir and getattr(digest, "hash", None):
-        return SubmoduleIndex(CasTreeReader(cas_dir, digest))
-    if tree.get("directory") is not None:
-        return SubmoduleIndex(DirectoryReader(tree["directory"]))
-    return None
-
-
 def check_trees(trees, ledger, cas_dir):
     """
     Attach a SubmoduleIndex to every tree and warn about unstaged submodules.
@@ -193,19 +112,19 @@ def check_trees(trees, ledger, cas_dir):
     """
     for tree in trees.values():
         try:
-            index = make_index(tree, cas_dir)
-            unstaged = index.unstaged() if index is not None else []
+            index = SubmoduleIndex(cas.CasTreeReader(cas_dir, tree.digest))
+            unstaged = index.unstaged()
         except Exception as exc:
             # Attribution and this check are optional; the search is not.
             print(
-                f"WARNING: could not read .gitmodules of tree {tree.get('digest')}: {exc}",
+                f"WARNING: could not read .gitmodules of tree {tree.digest}: {exc}",
                 file=sys.stderr,
             )
             index, unstaged = None, []
-        tree["submodules"] = index
+        tree.submodules = index
         if not unstaged:
             continue
-        labels = [entry["label"] for entry in tree["elements"]]
+        labels = [entry.label for entry in tree.elements]
         shown = ", ".join(labels[:3]) + (f" and {len(labels) - 3} more" if len(labels) > 3 else "")
         for module in unstaged:
             ledger.stats["unstaged_submodules"] += 1
@@ -217,4 +136,4 @@ def check_trees(trees, ledger, cas_dir):
             )
             print(f"WARNING: {shown}: {text}", file=sys.stderr)
             error = Failure(text, f"submodule-{module['state']}")
-            ledger.record_entries("submodule", tree["elements"], error)
+            ledger.record_entries("submodule", tree.elements, error)

@@ -6,7 +6,7 @@ import itertools
 import json
 import re
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # Option types whose value space is enumerated. element-mask values are every
 # .bst file under the element path, so its power set is held at the default.
@@ -26,6 +26,33 @@ class Declaration:
     type: str
     values: tuple
     default: str | None
+
+
+@dataclass(frozen=True)
+class Choice:
+    """The project options a run was asked for, from -o and --options-file."""
+
+    pins: dict
+    """Name to value, in command-line form; from -o alone unless declarations were read."""
+    restrictions: dict = field(default_factory=dict)
+    """Name to the only values --all-options enumerates."""
+    declarations: list = field(default_factory=list)
+    project_name: str | None = None
+
+    @property
+    def set_options(self):
+        """Names of the options whose value is a set, which may be empty."""
+        return {d.name for d in self.declarations if d.type in SET_TYPES}
+
+    @property
+    def pinned_empty(self):
+        """Pinned empty sets, which the command line cannot express."""
+        return empty_flags(self.pins, self.set_options)
+
+    @property
+    def pinned(self):
+        """The other pins, as -o pairs."""
+        return cli_options([], self.pins, self.set_options)
 
 
 @dataclass(frozen=True)

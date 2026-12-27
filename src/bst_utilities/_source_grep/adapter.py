@@ -1,227 +1,140 @@
-"""Version-specific BuildStream session, project and source metadata access."""
+"""
+Every use of BuildStream's private interfaces.
+
+The other modules get plain data or objects they only pass back here. Calls are
+exact for BuildStream 2.8 and later 2.x: a missing interface raises
+UnsupportedBuildStream rather than trying other names.
+"""
 
 from __future__ import annotations
 
 import importlib
 import importlib.metadata
-import importlib.util
+import inspect
 import os
 from contextlib import contextmanager
 
-
-def bst_get(node, key):
-    if node is None:
-        return None
-
-    if isinstance(node, dict):
-        return node.get(key)
-
-    getter = getattr(node, "get", None)
-    if callable(getter):
-        try:
-            return getter(key)
-        except Exception:
-            return None
-
-    return None
+from .records import Digest
 
 
-def bst_value(obj, names):
+class UnsupportedBuildStream(RuntimeError):
+    """The installed BuildStream lacks a private interface this tool relies on."""
+
+    def __init__(self, missing):
+        super().__init__(
+            f"BuildStream {importlib.metadata.version('BuildStream')} is not supported: "
+            f"it has no {missing} (this tool supports >=2.8,<3 with the interfaces of 2.8)"
+        )
+
+
+def private(obj, name):
     """
-    Fetch a scalar-ish value from an object or mapping.
+    A private attribute of a BuildStream object.
 
-    IMPORTANT:
-    This intentionally does NOT call callables. BuildStream source objects
-    can have methods such as track() or fetch(), and calling those may access
-    the network.
+    A missing one means that BuildStream changed underneath this tool. Say so
+    instead of treating an element as uncached or an optional step as absent.
     """
-    for name in names:
-        value = None
-
-        if isinstance(obj, dict):
-            value = obj.get(name)
-        else:
-            try:
-                value = getattr(obj, name, None)
-            except Exception:
-                value = None
-
-            if value is None:
-                value = bst_get(obj, name)
-
-        if callable(value):
-            continue
-
-        if value is not None and str(value) != "":
-            return value
-
-    return None
-
-
-def get_source_objects(element, accessor):
-    candidate_attrs = (
-        "_sources",
-        "sources",
-        "_source_list",
-        "_source_objects",
-        "_ElementSources__sources",
-    )
-
-    for container in (accessor, element):
-        if container is None:
-            continue
-
-        for attr in candidate_attrs:
-            try:
-                value = getattr(container, attr, None)
-            except Exception:
-                continue
-
-            if isinstance(value, (list, tuple)):
-                return list(value)
-
-            if (
-                value is not None
-                and hasattr(value, "__iter__")
-                and not isinstance(value, (str, bytes, dict))
-            ):
-                try:
-                    return list(value)
-                except Exception:
-                    pass
-
-    if accessor is not None:
-        try:
-            return list(accessor)
-        except Exception:
-            pass
-
-    return []
-
-
-class DummyMessageHandler:
-    def __call__(self, *args, **kwargs):
-        pass
-
-    def message(self, *args, **kwargs):
-        pass
-
-    def handle_message(self, *args, **kwargs):
-        pass
-
-
-def attach_dummy_message_handler(context) -> bool:
-    dummy = DummyMessageHandler()
-
-    candidates = [context]
-
     try:
-        messenger = getattr(context, "messenger", None)
-        if messenger is not None:
-            candidates.append(messenger)
-    except Exception:
-        pass
+        return getattr(obj, name)
+    except AttributeError:
+        raise UnsupportedBuildStream(f"{type(obj).__name__}.{name}") from None
 
-    for obj in candidates:
-        if obj is None:
-            continue
 
-        for method_name in ("set_message_handler", "set_handler"):
-            method = getattr(obj, method_name, None)
-            if callable(method):
-                try:
-                    method(dummy)
-                    return True
-                except Exception:
-                    pass
-
-        for attr_name in (
-            "_message_handler",
-            "message_handler",
-            "_handler",
-            "handler",
-        ):
-            if hasattr(obj, attr_name):
-                try:
-                    setattr(obj, attr_name, dummy)
-                    return True
-                except Exception:
-                    pass
-
-    return False
+def silence_messages(context) -> None:
+    """BuildStream requires a message handler; this tool prints its own diagnostics."""
+    context.messenger.set_message_handler(lambda message, is_silenced=False: None)
 
 
 def element_label(element) -> str:
-    for name in ("_get_full_name", "get_full_name"):
-        try:
-            value = getattr(element, name, None)
-            if value is not None:
-                return value() if callable(value) else str(value)
-        except Exception:
-            pass
-
-    try:
-        name = getattr(element, "name", None)
-        if name is not None:
-            return str(name)
-    except Exception:
-        pass
-
-    return str(element)
-
-
-def get_pipeline_selection_class():
-    for module_name in (
-        "buildstream.types",
-        "buildstream._types",
-        "buildstream._stream",
-        "buildstream",
-    ):
-        try:
-            module = importlib.import_module(module_name)
-        except Exception:
-            continue
-
-        for class_name in ("PipelineSelection", "_PipelineSelection"):
-            obj = getattr(module, class_name, None)
-            if obj is not None:
-                return obj
-
-    return None
+    return element._get_full_name()
 
 
 def make_selection(choice: str):
-    cls = get_pipeline_selection_class()
+    from buildstream.types import _PipelineSelection
 
-    if cls is None:
-        return choice
+    return _PipelineSelection(choice)
 
-    members = getattr(cls, "__members__", None)
-    if members is not None:
-        upper = choice.upper()
 
-        if upper in members:
-            return members[upper]
+def element_sources(element):
+    """The source plugin objects of an element."""
+    return list(element.sources())
 
-        for member in members.values():
-            if getattr(member, "value", None) == choice:
-                return member
 
-    upper_attr = getattr(cls, choice.upper(), None)
-    if upper_attr is not None:
-        return upper_attr
+def _resolved_sources(element):
+    """The element's ElementSources with its keys computed, or None without refs."""
+    sources = private(element, "_Element__sources")
+    # Loading with need_state=False leaves source keys uninitialized.
+    sources.update_resolved_state()
+    return sources if sources.is_resolved() else None
 
+
+def recorded_tree(element):
+    """
+    The CAS digest recorded for the element's staged sources, or None when it
+    has no sources, no refs or no record. Does not check that the tree is there.
+    """
+    if not element_sources(element):
+        return None
+    sources = _resolved_sources(element)
+    if sources is None:
+        return None
+    proto = private(sources, "_elementsourcescache").load_proto(sources)
+    return proto.files if proto is not None else None
+
+
+def source_tree(element):
+    """
+    (digest, status, detail) of the element's cached source tree.
+
+    Status is "ok", "nosources", "unresolved" or "uncached"; only "ok" has a
+    digest. BuildStream itself decides whether the tree is cached.
+    """
+    if not element_sources(element):
+        return None, "nosources", None
     try:
-        return cls(choice)
-    except Exception:
-        pass
+        sources = _resolved_sources(element)
+        if sources is None:
+            detail = "sources have no ref; configure refs or run bst source track"
+            return None, "unresolved", detail
+        element._query_source_cache()
+        if not element._cached_sources():
+            return None, "uncached", None
+        digest = sources.get_files()._get_digest()
+    except UnsupportedBuildStream:
+        raise
+    except Exception as exc:
+        return None, "uncached", str(exc)
+    return Digest(digest.hash, digest.size_bytes), "ok", None
 
-    try:
-        return cls[choice.upper()]
-    except Exception:
-        pass
 
-    return choice
+def cas_directory(context) -> str:
+    """Where the loaded user configuration keeps the local CAS."""
+    return private(context, "casdir")
+
+
+def local_cas_stub(cas):
+    """casd's LocalCAS service, or None when a remote cache backs the local one."""
+    if private(cas, "_remote_cache"):
+        return None
+    return private(cas, "_casd").get_local_cas()
+
+
+def start_tree_check(local_cas, digest, verify_files):
+    """Start casd's completeness check of a tree; returns the gRPC future."""
+    from buildstream._protos.build.buildgrid import local_cas_pb2
+
+    request = local_cas_pb2.FetchTreeRequest()
+    request.root_digest.CopyFrom(digest)
+    # True is what BuildStream asks for without a remote cache.
+    request.fetch_file_blobs = verify_files
+    return local_cas.FetchTree.future(request)
+
+
+def directory_message():
+    """The protobuf class of a CAS Directory record."""
+    from buildstream._protos.build.bazel.remote.execution.v2 import remote_execution_pb2
+
+    return remote_execution_pb2.Directory
 
 
 def create_project(Project, context, args, fetch_subprojects=None, cli_options=None):
@@ -286,10 +199,10 @@ def reset_loader_caches(project) -> None:
     pending = [project.loader]
     while pending:
         loader = pending.pop()
-        loader._elements = {}
-        loader._meta_elements = {}
-        loader._loader_search_provenances = {}
-        pending += [child for child in loader._loaders.values() if child is not None]
+        for cache in ("_elements", "_meta_elements", "_loader_search_provenances"):
+            private(loader, cache)
+            setattr(loader, cache, {})
+        pending += [child for child in private(loader, "_loaders").values() if child is not None]
 
 
 def call_load_selection(stream, targets, selection):
@@ -376,15 +289,89 @@ def release_load_state() -> None:
 
 
 def cleanup_stream(stream) -> None:
-    if stream is None:
-        return
+    try:
+        stream.cleanup()
+    except Exception:
+        # The search is over; a failed cleanup must not replace its result.
+        pass
 
-    cleanup = getattr(stream, "cleanup", None)
-    if callable(cleanup):
+
+# The interfaces used on every run or by a common option, checked before
+# anything is loaded. Instance attributes only exist later; see private().
+_INTERFACES = {
+    "buildstream._context": {"Context": ("__enter__", "__exit__", "load", "get_cascache")},
+    "buildstream._messenger": {"Messenger": ("set_message_handler",)},
+    "buildstream._project": {"Project": ()},
+    "buildstream._loader": {"Loader": ("load", "get_loader")},
+    "buildstream._stream": {
+        "Stream": (
+            "init",
+            "cleanup",
+            "terminate",
+            "set_project",
+            "fetch_subprojects",
+            "load_selection",
+            "query_cache",
+            "_fetch",
+        )
+    },
+    "buildstream.types": {"_PipelineSelection": ("NONE", "BUILD", "RUN", "ALL")},
+    "buildstream.element": {
+        "Element": (
+            "sources",
+            "_get_full_name",
+            "_query_source_cache",
+            "_cached_sources",
+            "_reset_load_state",
+        )
+    },
+    "buildstream._elementsources": {
+        "ElementSources": ("update_resolved_state", "is_resolved", "get_files")
+    },
+    "buildstream._elementsourcescache": {"ElementSourcesCache": ("load_proto",)},
+    "buildstream._cas": {"CASCache": ("contains_directory",)},
+    "buildstream.storage._casbaseddirectory": {"CasBasedDirectory": ("_get_digest",)},
+}
+
+_PARAMETERS = {
+    ("buildstream._project", "Project", "__init__"): ("cli_options", "fetch_subprojects"),
+    ("buildstream._stream", "Stream", "__init__"): ("interrupt_callback", "ticker_callback"),
+    ("buildstream._stream", "Stream", "load_selection"): (
+        "selection",
+        "connect_artifact_cache",
+        "connect_source_cache",
+        "need_state",
+    ),
+}
+
+
+def missing_interfaces():
+    """Names among the private interfaces above that this BuildStream lacks."""
+    missing = []
+    for module_name, classes in _INTERFACES.items():
         try:
-            cleanup()
-        except Exception:
-            pass
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as exc:
+            if exc.name != module_name:
+                raise  # BuildStream is there but one of its dependencies is not.
+            missing.append(module_name)
+            continue
+        for class_name, members in classes.items():
+            cls = getattr(module, class_name, None)
+            if cls is None:
+                missing.append(f"{module_name}.{class_name}")
+                continue
+            missing += [f"{class_name}.{name}" for name in members if not hasattr(cls, name)]
+            for (owner, name, method), parameters in _PARAMETERS.items():
+                if (owner, name) != (module_name, class_name) or not hasattr(cls, method):
+                    continue
+                accepted = inspect.signature(getattr(cls, method)).parameters
+                missing += [
+                    f"{class_name}.{method}({parameter}=)"
+                    for parameter in parameters
+                    if parameter not in accepted
+                ]
+    return missing
 
 
 def load_api():
@@ -393,6 +380,9 @@ def load_api():
 
     if not Version("2.8") <= Version(version) < Version("3"):
         raise RuntimeError(f"BuildStream {version} is unsupported; use >=2.8,<3")
+    missing = missing_interfaces()
+    if missing:
+        raise UnsupportedBuildStream(", ".join(missing))
     from buildstream._context import Context
     from buildstream._project import Project
     from buildstream._stream import Stream
@@ -496,10 +486,7 @@ def empty_flags_overrides(context, project_name, names):
         yield
         return
 
-    original = getattr(context, "_project_overrides", None)
-    if original is None or not hasattr(original, "clone"):
-        raise RuntimeError("this BuildStream version cannot override empty flags options")
-
+    original = private(context, "_project_overrides")
     overrides = original.clone()
     if overrides.get_mapping(project_name, default=None) is None:
         overrides[project_name] = {}
@@ -534,10 +521,7 @@ def effective_options(project):
 
 def project_option_names(project):
     """Names of every option the loaded project declares, including included ones."""
-    try:
-        return set(project.options._options)
-    except Exception:
-        return set()
+    return set(private(project.options, "_options"))
 
 
 def reset_toplevel_project(context) -> None:
@@ -548,9 +532,7 @@ def reset_toplevel_project(context) -> None:
     (project.refs lookup, junction overrides). Loading another option set in
     the same session must not resolve refs through a previous set's project.
     """
-    projects = getattr(context, "_projects", None)
-    if not isinstance(projects, list):
-        raise RuntimeError("this BuildStream version cannot load several option sets")
+    private(context, "_projects")
     context._projects = []
 
 

@@ -5,11 +5,60 @@ from __future__ import annotations
 import argparse
 import os
 
-from . import adapter, paths, source_cache
+from . import paths
+
+
+def bst_get(node, key):
+    if node is None:
+        return None
+
+    if isinstance(node, dict):
+        return node.get(key)
+
+    getter = getattr(node, "get", None)
+    if callable(getter):
+        try:
+            return getter(key)
+        except Exception:
+            return None
+
+    return None
+
+
+def bst_value(obj, names):
+    """
+    Fetch a scalar-ish value from an object or mapping.
+
+    IMPORTANT:
+    This intentionally does NOT call callables. BuildStream source objects
+    can have methods such as track() or fetch(), and calling those may access
+    the network.
+    """
+    for name in names:
+        value = None
+
+        if isinstance(obj, dict):
+            value = obj.get(name)
+        else:
+            try:
+                value = getattr(obj, name, None)
+            except Exception:
+                value = None
+
+            if value is None:
+                value = bst_get(obj, name)
+
+        if callable(value):
+            continue
+
+        if value is not None and str(value) != "":
+            return value
+
+    return None
 
 
 def describe_source_object(src, index):
-    kind = adapter.bst_value(
+    kind = bst_value(
         src,
         (
             "kind",
@@ -20,7 +69,7 @@ def describe_source_object(src, index):
         ),
     )
 
-    url = adapter.bst_value(
+    url = bst_value(
         src,
         (
             "url",
@@ -39,7 +88,7 @@ def describe_source_object(src, index):
         ),
     )
 
-    ref = adapter.bst_value(
+    ref = bst_value(
         src,
         (
             "ref",
@@ -55,7 +104,7 @@ def describe_source_object(src, index):
         ),
     )
 
-    track = adapter.bst_value(
+    track = bst_value(
         src,
         (
             "track",
@@ -65,7 +114,7 @@ def describe_source_object(src, index):
         ),
     )
 
-    directory = adapter.bst_value(
+    directory = bst_value(
         src,
         (
             "directory",
@@ -75,7 +124,7 @@ def describe_source_object(src, index):
         ),
     )
 
-    gerrit_project = adapter.bst_value(
+    gerrit_project = bst_value(
         src,
         (
             "gerrit_project",
@@ -106,12 +155,12 @@ def describe_source_object(src, index):
             break
 
     if raw is not None:
-        kind = adapter.bst_get(raw, "kind") or kind
-        url = adapter.bst_get(raw, "url") or adapter.bst_get(raw, "path") or url
-        ref = adapter.bst_get(raw, "ref") or ref
-        track = adapter.bst_get(raw, "track") or track
-        directory = adapter.bst_get(raw, "directory") or directory
-        gerrit_project = adapter.bst_get(raw, "gerrit_project") or gerrit_project
+        kind = bst_get(raw, "kind") or kind
+        url = bst_get(raw, "url") or bst_get(raw, "path") or url
+        ref = bst_get(raw, "ref") or ref
+        track = bst_get(raw, "track") or track
+        directory = bst_get(raw, "directory") or directory
+        gerrit_project = bst_get(raw, "gerrit_project") or gerrit_project
 
     # buildstream-plugins `git` keeps its URL and ref on a GitMirror.
     try:
@@ -119,8 +168,8 @@ def describe_source_object(src, index):
     except Exception:
         mirror = None
     if mirror is not None and not callable(mirror):
-        url = url or adapter.bst_value(mirror, ("url",))
-        ref = ref or adapter.bst_value(mirror, ("ref",))
+        url = url or bst_value(mirror, ("url",))
+        ref = ref or bst_value(mirror, ("ref",))
 
     if ref is None and track is not None:
         ref = track
@@ -160,11 +209,11 @@ def describe_source_object(src, index):
     }
 
 
-def element_source_infos(element):
-    accessor = source_cache.source_accessor(element)
+def source_infos(sources):
+    """Attribution records, plain data, of an element's source plugin objects."""
     infos = []
 
-    for i, src in enumerate(adapter.get_source_objects(element, accessor), 1):
+    for i, src in enumerate(sources, 1):
         try:
             infos.append(describe_source_object(src, i))
         except Exception:
@@ -362,18 +411,18 @@ class MountedGitreviewCache:
 
 
 class CasGitreviewCache(MountedGitreviewCache):
-    def __init__(self, directory, mode, nearest):
+    """The same from CAS records, without a mount."""
+
+    def __init__(self, reader, mode, nearest):
         super().__init__("", mode, nearest)
-        self.directory = directory
+        self.reader = reader
 
     def _read_dir(self, rel_dir):
         if rel_dir not in self.dir_cache:
             path = f"{rel_dir}/.gitreview" if rel_dir else ".gitreview"
-            info = None
             try:
-                if self.directory.isfile(path, follow_symlinks=False):
-                    with self.directory.open_file(path, mode="rb") as f:
-                        info = parse_gitreview_text(f.read().decode("utf-8", "replace"))
+                data = self.reader.read_file(path)
+                info = parse_gitreview_text(data.decode("utf-8", "replace")) if data else None
             except Exception:
                 # Origin enrichment is optional; unavailable metadata is not a search error.
                 info = None
@@ -381,35 +430,20 @@ class CasGitreviewCache(MountedGitreviewCache):
         return self.dir_cache[rel_dir]
 
 
-def get_origin_for_element_path(
-    element_info,
-    rel_path: str,
-    tree,
-    args: argparse.Namespace,
-    source_info_cache: dict,
-):
+def get_origin_for_element_path(entry, rel_path: str, tree, args: argparse.Namespace):
     if not args.origin:
         return None
 
-    element = element_info["element"]
-    key = id(element)
-
-    source_infos = source_info_cache.get(key)
-    if source_infos is None:
-        source_infos = element_source_infos(element)
-        source_info_cache[key] = source_infos
-
-    source_info = guess_source_info(source_infos, rel_path)
+    source_info = guess_source_info(entry.sources, rel_path)
 
     if source_info is not None:
         origin = dict(source_info)
     else:
         origin = {
-            "id": "ambiguous" if source_infos else "no-source",
+            "id": "ambiguous" if entry.sources else "no-source",
         }
 
-    index = tree.get("submodules")
-    module = index.for_path(rel_path) if index is not None else None
+    module = tree.submodules.for_path(rel_path) if tree.submodules is not None else None
     root = ""
     if module is not None:
         root = module["path"]
@@ -429,9 +463,8 @@ def get_origin_for_element_path(
                 needs_gitreview = True
 
         if needs_gitreview:
-            gitreview_cache = tree.get("gitreview")
-            if gitreview_cache is not None:
-                gitreview_info = gitreview_cache.for_path(rel_path, root)
+            if tree.gitreview is not None:
+                gitreview_info = tree.gitreview.for_path(rel_path, root)
                 if gitreview_info is not None:
                     origin = enrich_origin_with_gitreview(origin, gitreview_info)
 

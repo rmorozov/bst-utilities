@@ -10,10 +10,10 @@ framework for other tools.
 | --- | --- |
 | `application.py` | Select the backend, own the BuildStream session and each option set's stream/project, dispatch searches, finalize resources and exit statuses |
 | `cli.py` | Declare options and validate combinations; importing/help requires no BuildStream installation |
-| `adapter.py` | Load/version-check BuildStream internals, configure project/selection and message callbacks |
+| `adapter.py` | Every use of BuildStream's private interfaces: check them before loading, load projects and elements, resolve source trees, talk to casd |
+| `records.py` | Plain `Tree`, `ElementEntry` and `Digest` records passed between the steps of a run |
 | `option_space.py` | Enumerate `--all-options` combinations, caps and labels; no BuildStream import |
-| `source_cache.py` | Resolve element source state and issue cancellable concurrent cache-completeness checks |
-| `cas_layout.py` | Obtain directory digests and discover the configured local CAS location |
+| `source_cache.py` | Issue cancellable concurrent cache-completeness checks |
 | `catalogue.py` | Group selected elements into unique source trees and preserve their labels/mappings |
 | `cas.py` | Traverse CAS directories and read/write complete atomic path indexes |
 | `matching.py`, `paths.py` | Filename glob/filter rules and path/name normalization |
@@ -39,11 +39,24 @@ owning module explicitly, so tests can patch the same boundary that production
 calls use. Keep lower-level modules independent of the application/entry point;
 do not add an import back to the old facade to access helpers.
 
-This extraction preserves existing CLI, output, cache format, ordering and
-cleanup behavior, including bounded `--jobs` pools, single-tree streaming and
-cancellable cache checks (BSG-021, BSG-024). It does not change
-BuildStream compatibility policy or replace existing introspection fallbacks.
-BSG-011 still tracks stricter unsupported-shape diagnostics and typed records.
+A run has three kinds of data, kept apart (BSG-045):
+
+- The request: `cli.parse_args()` returns it read-only. Options merged from
+  `-o` and `--options-file` are a separate `option_space.Choice`.
+- The run: `application.Session` holds the BuildStream context and streams,
+  `RunLedger` the counters and failures.
+- The catalogue: `records.Tree` and `ElementEntry`, with the same shape for
+  plain and `--all-options` runs. They hold no BuildStream objects; `--origin`
+  metadata is copied while cataloguing, so backends need only the CAS directory.
+
+Only `adapter.py` uses BuildStream's private interfaces, with exact calls
+(BSG-011). `load_api()` checks the methods and parameters listed in
+`_INTERFACES` before anything is loaded, and `private()` guards attributes that
+exist only on instances. Either raises `UnsupportedBuildStream`, naming what is
+missing. When BuildStream changes, add the new call there; do not probe
+alternative names, which turns a changed interface into "not cached". Source
+plugins are different: each stores its URL and ref its own way, so
+`origins.py` still tries several attribute names for them.
 
 Run the standard commands in AGENTS.md. `tests/test_source_grep_modules.py`
 checks dependency-free module help, output formats and backend order/partial
@@ -59,7 +72,7 @@ Generated reports and temporary benchmark caches are not repository artifacts.
 `--all-options` keeps one Context (one casd) and creates a Stream and Project per
 option set. `adapter.reset_toplevel_project()` empties the Context's project list
 first, because BuildStream resolves `project.refs` and junction overrides through
-the first project added. Elements from earlier sets stay alive for the search;
+the first project added. Elements are dropped once their set is catalogued;
 every stream is cleaned up at exit. `catalogue.discover_trees()` merges sets
 into one tree map, so backends and emitters need no option awareness beyond the
 `option_sets` list on element records.

@@ -15,7 +15,6 @@ FAILURES = {
     "option_set_errors": "option-set",
     "uncached_elements": "cache",
     "unresolved_elements": "cache",
-    "no_digest_elements": "cache",
     "missing_blobs": "cache",
     "mount_errors": "search",
     "traversal_errors": "search",
@@ -86,8 +85,8 @@ class RunLedger:
         if self.report is None:
             return
         for entry in entries:
-            for options in entry.get("option_sets") or [None]:
-                self.record(stage, entry["label"], error, options)
+            for options in entry.option_sets or [None]:
+                self.record(stage, entry.label, error, options)
 
     def exit_status(self):
         if self.incomplete:

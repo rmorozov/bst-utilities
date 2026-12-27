@@ -146,17 +146,16 @@ def tree_entries(tree, cas_dir, matcher, ledger):
     try:
         return [
             (path, h)
-            for path, h, size in cas.iter_cas_file_digests(cas_dir, tree["digest_obj"])
+            for path, h, size in cas.iter_cas_file_digests(cas_dir, tree.digest)
             # An empty file has no line to match, and casd may not store its blob.
             if size and matcher(path)
         ]
     except Exception as exc:
-        digest = tree.get("digest") or "unknown"
         ledger.fail(
             "traversal_errors",
-            f"ERROR: CAS traversal failed for tree {digest}: {exc}",
+            f"ERROR: CAS traversal failed for tree {tree.digest}: {exc}",
             exc,
-            entries=tree["elements"],
+            entries=tree.elements,
         )
         return None
 
@@ -215,23 +214,21 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
     objects_dir = os.path.join(cas_dir, "objects")
     files_mode = args.files_with_matches
     rg_cmd = rg_blob_command(args)
-    source_info_cache = {}
     stats["search_jobs"] = args.jobs
     search_start = time.monotonic()
 
     def emit_tree(tree, entries, hits):
+        if args.origin:
+            tree.gitreview = origins.CasGitreviewCache(
+                cas.CasTreeReader(cas_dir, tree.digest), args.gitreview_mode, args.gitreview_nearest
+            )
         for path, h in entries:
             if not hits.matched(h):
                 continue
             # Same order as the FUSE backend: each match, then each element.
             targets = [
-                (
-                    element_info,
-                    origins.get_origin_for_element_path(
-                        element_info, path, tree, args, source_info_cache
-                    ),
-                )
-                for element_info in tree["elements"]
+                (element_info, origins.get_origin_for_element_path(element_info, path, tree, args))
+                for element_info in tree.elements
             ]
             if files_mode:
                 for element_info, origin in targets:
@@ -240,8 +237,7 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
             for line_number, text in hits.iter_matches(h):
                 for element_info, origin in targets:
                     emitter.emit_match(element_info, path, line_number, text, origin)
-        tree["directory"] = None
-        tree["gitreview"] = None
+        tree.gitreview = None
 
     tree_list = list(trees.values())
     position = 0
@@ -288,14 +284,14 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
         paths = [path for path, h in entries if h in missing]
         if not paths:
             return
-        labels = ", ".join(entry["label"] for entry in tree["elements"])
+        labels = ", ".join(entry.label for entry in tree.elements)
         shown = paths[0] + (f" and {len(paths) - 1} more" if len(paths) > 1 else "")
         text = "source files are missing from the local cache"
         ledger.fail(
             "missing_blobs",
             f"ERROR: {text}: {labels}: {shown}; run bst source fetch",
             Failure(f"{text}: {shown}", "missing-blobs"),
-            entries=tree["elements"],
+            entries=tree.elements,
             count=len({h for _, h in entries if h in missing} - counted),
         )
         counted.update(h for _, h in entries if h in missing)
@@ -314,7 +310,7 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
             if missing:
                 report_missing(tree, entries)
         if error:
-            digests = ", ".join(tree.get("digest") or "unknown" for tree, _ in group)
+            digests = ", ".join(str(tree.digest) for tree, _ in group)
             ledger.fail("search_errors", f"ERROR: trees {digests}: {error}", error)
 
     hits = BlobHits(files_mode)

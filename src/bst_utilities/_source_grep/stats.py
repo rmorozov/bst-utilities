@@ -28,7 +28,6 @@ def print_stats(stats: dict) -> None:
     print(f"  sourceless elements:  {stats['sourceless_elements']}", file=sys.stderr)
     print(f"  uncached elements:    {stats['uncached_elements']}", file=sys.stderr)
     print(f"  unresolved elements:  {stats['unresolved_elements']}", file=sys.stderr)
-    print(f"  no-digest elements:   {stats['no_digest_elements']}", file=sys.stderr)
     print(f"  duplicate elements:   {stats['duplicate_elements']}", file=sys.stderr)
 
     print(f"  unique trees:         {stats['trees']}", file=sys.stderr)
@@ -77,7 +76,6 @@ def new_stats():
         "sourceless_elements": 0,
         "uncached_elements": 0,
         "unresolved_elements": 0,
-        "no_digest_elements": 0,
         "duplicate_elements": 0,
         "trees": 0,
         "mounted_trees": 0,
