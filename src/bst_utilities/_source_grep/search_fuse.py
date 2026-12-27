@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import tempfile
 import time
 from contextlib import closing
@@ -10,11 +9,17 @@ from contextlib import closing
 from . import origins, processes, ripgrep
 
 
-def search_fuse(trees, args, stats, mount_manager, emitter):
+def search_fuse(trees, args, ledger, mount_manager, emitter):
+    stats = ledger.stats
     emit_file = emitter.emit_file
     emit_match = emitter.emit_match
     out = emitter.out
     source_info_cache = {}
+
+    def fail(tree, kind, error):
+        what = "failed to mount tree" if kind == "mount" else "tree"
+        message = f"ERROR: {what} {tree['digest']}: {error}"
+        ledger.fail(f"{kind}_errors", message, error, entries=tree["elements"])
 
     def emit_tree_matches(tree, matches):
         with closing(matches):
@@ -62,11 +67,7 @@ def search_fuse(trees, args, stats, mount_manager, emitter):
             try:
                 mountpoint = mount_manager.ensure_mount(tree["digest"])
             except Exception as exc:
-                stats["mount_errors"] += 1
-                print(
-                    f"ERROR: failed to mount tree {tree['digest']}: {exc}",
-                    file=sys.stderr,
-                )
+                fail(tree, "mount", exc)
                 continue
             finally:
                 stats["mount_seconds"] += time.monotonic() - phase_start
@@ -79,8 +80,7 @@ def search_fuse(trees, args, stats, mount_manager, emitter):
                 stats["rg_processes"] += 1
                 emit_tree_matches(tree, ripgrep.iter_mounted_matches(args, mountpoint))
             except processes.SearchError as exc:
-                stats["search_errors"] += 1
-                print(f"ERROR: tree {tree['digest']}: {exc}", file=sys.stderr)
+                fail(tree, "search", exc)
             finally:
                 stats["search_seconds"] += time.monotonic() - phase_start
 
@@ -128,11 +128,7 @@ def search_fuse(trees, args, stats, mount_manager, emitter):
                 for tree, result in done:
                     stats["mount_seconds"] += result["mount_seconds"]
                     if result["kind"] == "mount":
-                        stats["mount_errors"] += 1
-                        print(
-                            f"ERROR: failed to mount tree {tree['digest']}: {result['error']}",
-                            file=sys.stderr,
-                        )
+                        fail(tree, "mount", result["error"])
                         continue
                     stats["mounted_trees"] += 1
                     stats["rg_processes"] += 1
@@ -147,8 +143,7 @@ def search_fuse(trees, args, stats, mount_manager, emitter):
                         if result["kind"] == "search":
                             raise processes.SearchError(result["error"])
                     except processes.SearchError as exc:
-                        stats["search_errors"] += 1
-                        print(f"ERROR: tree {tree['digest']}: {exc}", file=sys.stderr)
+                        fail(tree, "search", exc)
                     finally:
                         result["spool"].close()
                         stats["search_seconds"] += time.monotonic() - phase_start
@@ -161,15 +156,4 @@ def search_fuse(trees, args, stats, mount_manager, emitter):
 
     out.flush()
 
-    if (
-        stats["uncached_elements"] > 0
-        or stats["unresolved_elements"] > 0
-        or stats["mount_errors"] > 0
-        or stats["search_errors"] > 0
-        or stats["no_digest_elements"] > 0
-    ):
-        exit_code = 2
-    else:
-        exit_code = 0 if stats["results"] > 0 else 1
-
-    return exit_code
+    return ledger.exit_status()

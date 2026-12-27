@@ -372,10 +372,14 @@ def parse_args(argv=None):
     if args.find is not None and args.pattern is not None:
         parser.error("PATTERN cannot be used together with --find")
 
-    if args.backend == "cas" and args.find is None and not matching.blob_search_supported(args):
+    if args.find is not None:
+        problem = matching.find_glob_problem(args)
+        if problem is not None:
+            parser.error(problem)
+    elif args.backend == "cas" and not matching.blob_search_supported(args):
         parser.error(
-            "--backend=cas cannot evaluate brace, escaped, anchored or negated content "
-            "globs; use --backend fuse or auto"
+            "--backend=cas cannot evaluate one of the content globs exactly like ripgrep; "
+            "use --backend fuse or auto"
         )
 
     if args.max_option_sets < 1:

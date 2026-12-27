@@ -79,13 +79,16 @@ reported, so a few bad recipes cost a few extra passes, not one per recipe.
 | `-j / --jobs N` | rg threads for CAS content search; trees mounted and searched concurrently with FUSE. Default min(4, CPUs). With FUSE, `1` streams each tree's output as rg produces it. |
 | `--stats`, `--traceback` | Diagnostics to stderr. Stats include per-phase load, mount, search and cleanup time, peak mounts, search jobs, buildbox-fuse/rg process counts, files and distinct blobs searched from CAS, and unstaged submodules. With FUSE and more than one job, phase times are summed across trees and can exceed the total. |
 
-Filename globs support `*`, `?`, character classes and `**`. A pattern with no
-slash matches the basename at any depth; slash patterns match the entire
-relative path. Quote globs in the shell. Filename search only emits regular
+Globs support `*`, `?`, `**` as a whole path component, character classes and
+brace alternatives such as `*.{c,h}`. A pattern with no slash matches the basename
+at any depth; slash patterns match the entire relative path, and a leading `/`
+anchors a name at the source root. `--glob '!x'` is an exclude, and an exclude
+ending in `/` matches directories only. Write `[*]` or `[{]` for a literal special
+character. In filename search, any glob outside this subset (backslash escapes,
+nested or empty braces, malformed classes, `a**/x`) is refused with exit status 2
+instead of being read as something else. Quote globs in the shell. Filename search only emits regular
 files, including hidden files, excluding `.git` entries and symlinks. Content
-filters use ripgrep's glob syntax, which additionally supports brace alternation
-and negative include patterns; these extensions are not implemented by the
-filename matcher. `-F`, `-n`, `-l` and `--binary-files` affect content search.
+filters follow ripgrep's glob rules (see [content search](#content-search-from-cas-blobs)). `-F`, `-n`, `-l` and `--binary-files` affect content search.
 
 Text output is `element:path:text` (with `-n`, `element:path:line:text`) or
 `element:path` for file results. Origins add the source id before the path.
@@ -126,6 +129,8 @@ lists the effective toplevel option values of every option set it occurred in:
 | `subproject` | A junction's subproject could not be loaded (`--include-subprojects`) |
 | `submodule` | A submodule in `.gitmodules` was not staged; `reason` is `submodule-empty` or `submodule-missing` (see [submodules](#git-submodules)) |
 | `fetch` | Its sources could not be fetched (`--fetch-sources`) |
+| `cache` | Sources are not fully cached or their refs are unresolved; `reason` is `uncached`, `unresolved`, `missing-blobs` or `no-digest`. Not repeated for an element whose `fetch` failed |
+| `search` | A cached tree could not be read or searched; `element` is null when one rg run covered several trees |
 | `option-set` | The whole option set failed to load or was declared unsupported; `element` is null |
 
 `reason` is BuildStream's error reason in lower case (e.g. `missing-file`,
@@ -274,14 +279,33 @@ in tree order, files in CAS order (sorted files, then subdirectories); FUSE emit
 a tree's files in rg's walk order. Output of each group appears once its rg run
 finishes, not line by line.
 
-The filters are evaluated by this tool, which matches rg for `*`, `?`, `**` and
-character classes, with `**` only as a whole path component (tests compare both
-on the same tree). Globs using brace alternation, backslash escapes, `**` inside a
-component (`a**/*.c`), a character class other than letters, digits, `_`, `.` and
-ascending ranges of them (optionally negated), including malformed ones such as
-`[abc` that rg rejects, a leading `/` or `./`, a trailing `/`, or a negated
-`--glob '!x'` need rg's own matcher: `auto` uses FUSE for them and `--backend cas`
-refuses them. `--backend fuse` restores the previous behavior for any search.
+The filters are evaluated by this tool for the glob subset described above, with
+results equal to rg's (tests compare both on generated globs). A few forms need rg's
+own matcher: backslash escapes, `**` inside a component (`a**/*.c`), nested or
+empty braces, a class with characters other than letters, digits, spaces and
+`_.*?{}[+@=%#~`, malformed classes such as `[abc` that rg rejects, a negated class
+after other characters (`a[!b]`, which rg lets match `/`), a leading `./`, a
+trailing `/` in `--glob`, or a plain `--glob` after a negated one, where rg's last
+match wins. `auto` uses FUSE for them and `--backend cas` refuses them.
+`--backend fuse` restores the previous behavior for any search.
+
+## Incomplete caches
+
+Before a search, casd confirms that every directory record of each selected tree is
+present; an element that lacks one is reported as not cached and the exit status is
+2. File contents are checked only when a search reads them:
+
+- A filename search reads none, so it can list a file whose contents are missing
+  from the cache.
+- A content search reports the element and path of each missing file it needed,
+  prints the other matches and exits with status 2. Files its filters skip are not
+  checked.
+- `--backend fuse`, `--fetch-sources` and a configured remote cache check every
+  file up front.
+
+A search therefore no longer marks every file it selects as recently used in casd.
+With a cache quota, casd can evict files that are only searched, never built, sooner
+than before. Use `bst source fetch` to confirm or restore complete sources.
 
 ## Git submodules
 
@@ -414,8 +438,13 @@ medians were: find with a warm index 32 s (24 s of it project load), without one
 63-68 s at 1.64 GiB peak RSS, and a no-match content scan 326 s (282 s search,
 13 s releases). After BSG-013, BSG-021 and BSG-024: find with a warm index
 24 s, without one 28 s at 120 MiB, and the same scan 239 s with `--jobs 4`
-(374 s with `--jobs 1`). Load is now 17.5-20 s, of which 1.4 s is project
-load and the rest casd verifying the ~600k file blobs of 468 trees.
+(374 s with `--jobs 1`). Before
+direct searches stopped verifying file blobs, load took 17.5-20 s, of which 1.4 s was
+project load and the rest casd verifying the ~600k file blobs of 468 trees. Checking
+only directory records takes 2.3 s of a 3.4 s load
+([December 2026 run](https://github.com/rmorozov/bst-utilities/actions/runs/51978913842)), against 15.9 s of cache checks
+for FUSE in the same run. The first search after a fetch is slower: checking
+directories from a cold page cache took 20 s.
 
 See [the task registry](tasks/README.md) for prioritized next steps, including
 benchmarking, module boundaries, bounded mounts and improved diagnostics.

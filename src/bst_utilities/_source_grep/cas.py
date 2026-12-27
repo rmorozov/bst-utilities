@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import tempfile
 from pathlib import Path
 
@@ -182,7 +181,7 @@ def iter_directory_and_cache(paths, cache_file: Path):
             tmp_file.unlink(missing_ok=True)
 
 
-def iter_checked_paths(iterator, tree, stats):
+def iter_checked_paths(iterator, tree, ledger):
     """Count only iterator failures as traversal errors; emission happens outside."""
     try:
         while True:
@@ -191,10 +190,12 @@ def iter_checked_paths(iterator, tree, stats):
             except StopIteration:
                 return
             except Exception as exc:
-                stats["traversal_errors"] += 1
-                print(
-                    f"ERROR: CAS traversal failed for tree {tree.get('digest') or 'unknown'}: {exc}",
-                    file=sys.stderr,
+                digest = tree.get("digest") or "unknown"
+                ledger.fail(
+                    "traversal_errors",
+                    f"ERROR: CAS traversal failed for tree {digest}: {exc}",
+                    exc,
+                    entries=tree.get("elements", ()),
                 )
                 return
             yield path

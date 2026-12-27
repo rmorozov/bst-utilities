@@ -10,7 +10,8 @@ from pathlib import Path
 from . import cas, matching, origins
 
 
-def search_cas(trees, args, stats, cas_dir, emitter):
+def search_cas(trees, args, ledger, cas_dir, emitter):
+    stats = ledger.stats
     emit_file = emitter.emit_file
     out = emitter.out
     source_info_cache = {}
@@ -46,7 +47,7 @@ def search_cas(trees, args, stats, cas_dir, emitter):
         else:
             path_iterator = cas.tree_paths(tree, cas_dir)
 
-        with closing(cas.iter_checked_paths(iter(path_iterator), tree, stats)) as paths:
+        with closing(cas.iter_checked_paths(iter(path_iterator), tree, ledger)) as paths:
             for path in paths:
                 if not matcher(path):
                     continue
@@ -67,14 +68,4 @@ def search_cas(trees, args, stats, cas_dir, emitter):
 
     out.flush()
 
-    if (
-        stats["uncached_elements"] > 0
-        or stats["unresolved_elements"] > 0
-        or stats["traversal_errors"] > 0
-        or stats["search_errors"] > 0
-    ):
-        exit_code = 2
-    else:
-        exit_code = 0 if stats["results"] > 0 else 1
-
-    return exit_code
+    return ledger.exit_status()

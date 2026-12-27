@@ -27,10 +27,13 @@ framework for other tools.
 | `search_fuse.py` | Run serial or ordered pooled mounted searches and retain mounts for origin lookups when needed |
 | `origins.py` | Source metadata attribution and optional cached .gitreview enrichment |
 | `output.py` | Format text/JSON records, buffer output and deduplicate stripped junction records |
+| `ledger.py` | Record each failure once: diagnostic, counter, `--report-broken` entry and the exit status; `FAILURES` lists what makes a search incomplete |
+| `broken.py` | Group and atomically write the `--report-broken` records |
 | `stats.py` | Initialize counters and format per-phase diagnostics |
 
 The application owns session and final mount cleanup. Search backends own their
-iteration and per-tree lifetime, and emit through `ResultEmitter`. Formatting
+iteration and per-tree lifetime, emit through `ResultEmitter` and report failures
+through `RunLedger`. Formatting
 knows nothing about BuildStream sessions or mounts. Cross-module calls use the
 owning module explicitly, so tests can patch the same boundary that production
 calls use. Keep lower-level modules independent of the application/entry point;

@@ -61,6 +61,57 @@ def test_find_globs(pattern, path):
     assert matching.make_find_matcher(pattern)(path)
 
 
+@pytest.mark.parametrize(
+    "find,extra,path,accepted",
+    [
+        ("*.{c,h}", [], "src/a.c", True),
+        ("*.{c,h}", [], "src/a.cc", False),
+        ("*", ["--glob", "!*.md"], "src/a.c", True),
+        ("*", ["--glob", "!*.md"], "README.md", False),
+        # Excludes win whatever their position among filename filters.
+        ("*", ["--glob", "!a.c", "--glob", "*.c"], "a.c", False),
+        ("*", ["--exclude", "*.{c,h}"], "src/a.c", False),
+        ("*", ["--exclude", "build/"], "x/build/a.o", False),
+        ("*", ["--exclude", "build/"], "x/build", True),
+        ("/a.c", [], "a.c", True),
+        ("/a.c", [], "src/a.c", False),
+        ("./a.c", [], "src/a.c", False),
+        ("a[!b]c", [], "a/c", False),
+        ("x/a[!b]c", [], "x/a/c", False),
+        ("a[*]c", [], "a*c", True),
+        ("a[*]c", [], "abc", False),
+        ("[[]1", [], "[1", True),
+        ("A.{C,H}", ["-i"], "a.h", True),
+    ],
+)
+def test_filename_glob_contract(find, extra, path, accepted):
+    parsed = cli.parse_args(["test.bst", "--find", find, *extra])
+    assert matching.make_path_filter(parsed)(path) is accepted
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--find", "*.{c,{h,cc}}"],
+        ["--find", "*.{c,h"],
+        ["--find", "{a,b/c}"],
+        ["--find", "a\\*"],
+        ["--find", "!*.c"],
+        ["--find", "src/"],
+        ["--find", "[abc"],
+        ["--find", "a**/x"],
+        ["--find", "*", "--glob", "src/"],
+        ["--find", "*", "--glob", "![z-a]"],
+        ["--find", "*", "--exclude", "{a,}"],
+    ],
+)
+def test_unsupported_filename_globs_are_refused(arguments, capsys):
+    with pytest.raises(SystemExit) as exc:
+        cli.parse_args(["test.bst", *arguments])
+    assert exc.value.code == 2
+    assert repr(arguments[-1]) in capsys.readouterr().err
+
+
 def test_selection_does_not_retry_internal_typeerror():
     class BrokenStream:
         calls = 0
@@ -215,7 +266,7 @@ def test_real_buildstream_cas_paths_digest_and_gitreview(tmp_path):
         [],
         ["x.bst"],
         ["x.bst", "pattern", "--find", "*"],
-        ["x.bst", "p", "--backend", "cas", "--glob", "*.{c,h}"],
+        ["x.bst", "p", "--backend", "cas", "--glob", "a\\*.c"],
     ],
 )
 def test_invalid_cli(arguments, monkeypatch):

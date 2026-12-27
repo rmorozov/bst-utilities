@@ -9,6 +9,7 @@ import select
 import socket
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1084,10 +1085,11 @@ def test_blob_search_matches_fuse_and_searches_shared_blobs_once(review_project)
         assert result.returncode == 2, result.stderr
         assert "error parsing glob" in result.stderr, result.stderr
         assert not result.stdout
-    # Brace globs need rg's own matcher: auto picks FUSE.
-    result = p.search("versions.bst", "needle", "--glob", "*.{c,txt}", "--stats")
-    assert result.returncode == 0, result.stderr
-    assert re.search(r"fuse processes:\s+2\b", result.stderr), result.stderr
+    # Brace globs are evaluated directly; escapes need rg's own matcher (FUSE).
+    for glob, fuse in (("*.{c,txt}", 0), ("\\*.c", 2)):
+        result = p.search("versions.bst", "needle", "--glob", glob, "--stats")
+        assert result.returncode == (1 if fuse else 0), result.stderr
+        assert re.search(rf"fuse processes:\s+{fuse}\b", result.stderr), result.stderr
 
 
 @pytest.mark.integration
@@ -1140,3 +1142,78 @@ def test_submodules_are_attributed_and_unstaged_ones_reported(review_project):
             ("submodule", "super.bst", "submodule-empty"),
             ("submodule", "super.bst", "submodule-missing"),
         ]
+
+
+@pytest.mark.integration
+def test_missing_blobs_are_reported_only_by_searches_that_need_them(review_project):
+    p = review_project
+
+    # Archives, because loading a `local` source stores its files in the CAS again.
+    def archive(name, members):
+        path = p.tmp_path / f"{name}.tar"
+        with tarfile.open(path, "w") as tar:
+            for member in members:
+                tar.add(p.project / member, arcname=f"{name}/{member}")
+        ref = hashlib.sha256(path.read_bytes()).hexdigest()
+        (p.project / "elements" / f"{name}.bst").write_text(
+            f"kind: import\nsources:\n- kind: tar\n  url: file://{path}\n  ref: {ref}\n"
+        )
+        p.fetch(f"{name}.bst")
+
+    # Two different trees that share the file that goes missing.
+    archive("multi", ["adir/file.txt", "bdir/file.txt"])
+    archive("second", ["bdir/file.txt", "bdir/onlyy.variant"])
+    (p.project / "elements" / "both.bst").write_text(
+        "kind: stack\ndepends:\n- multi.bst\n- second.bst\n"
+    )
+    objects = p.tmp_path / "bst-cache" / "cas" / "objects"
+
+    def blob(data):
+        h = hashlib.sha256(data).hexdigest()
+        return objects / h[:2] / h[2:]
+
+    blob(b"bdir\n").unlink()
+
+    # Filename search reads no file contents.
+    found = p.search("multi.bst", "--find", "file.txt", "--no-path-cache")
+    assert found.returncode == 0, found.stderr
+    assert found.stdout.splitlines() == ["multi.bst:adir/file.txt", "multi.bst:bdir/file.txt"]
+    # The filters skip the missing file.
+    narrow = p.search("multi.bst", "dir", "--glob", "adir/**")
+    assert narrow.returncode == 0, narrow.stderr
+    assert not narrow.stderr
+    # A search that needs it is incomplete, but keeps the other matches.
+    report = p.tmp_path / "broken.jsonl"
+    wide = p.search("both.bst", "dir", "--glob", "*.txt", "--stats", "--report-broken", str(report))
+    records = [json.loads(line) for line in report.read_text().splitlines()]
+    assert [(r["stage"], r["element"], r["reason"], r["option_sets"]) for r in records] == [
+        ("cache", name, "missing-blobs", [{"flavour": "x"}]) for name in ("multi.bst", "second.bst")
+    ]
+    assert wide.returncode == 2, wide.stderr
+    assert wide.stdout.splitlines() == ["multi.bst:adir/file.txt:adir"]
+    for label, path in (("multi.bst", "bdir/file.txt"), ("second.bst", "bdir/file.txt")):
+        assert (
+            f"ERROR: source files are missing from the local cache: {label}: {path};" in wide.stderr
+        ), wide.stderr
+    assert "No such file" not in wide.stderr
+    assert re.search(r"missing blobs:\s+1\b", wide.stderr), wide.stderr
+    nothing = p.search("multi.bst", "absent-text")
+    assert nothing.returncode == 2, nothing.stderr
+
+    # A missing Directory record is still found up front, path index or not.
+    index = ["--path-cache-dir", str(p.tmp_path / "index")]
+    assert p.search("second.bst", "--find", "*", *index).returncode == 0
+    from buildstream._protos.build.bazel.remote.execution.v2 import remote_execution_pb2
+
+    for path in objects.glob("*/*"):
+        directory = remote_execution_pb2.Directory()
+        try:
+            directory.ParseFromString(path.read_bytes())
+        except Exception:
+            continue
+        if [f.name for f in directory.files] == ["file.txt", "onlyy.variant"]:
+            path.unlink()
+    for extra in (index, ["--no-path-cache"]):
+        gone = p.search("second.bst", "--find", "*", *extra)
+        assert gone.returncode == 2, gone.stderr
+        assert "source tree is not cached: second.bst" in gone.stderr

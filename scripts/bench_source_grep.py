@@ -83,7 +83,7 @@ EXTERNAL_SCENARIOS = [
 # Exit status 2 with only these reasons is a partial search over a partly
 # fetched project, which --allow-partial accepts.
 PARTIAL_ONLY = ("uncached elements", "unresolved elements")
-HARD_ERRORS = ("mount errors", "traversal errors", "search errors")
+HARD_ERRORS = ("mount errors", "traversal errors", "search errors", "missing blobs")
 
 METRICS = [
     ("wall", "wall s"),

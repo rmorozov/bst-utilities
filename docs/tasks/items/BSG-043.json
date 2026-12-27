@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "task": {
+    "id": "BSG-043",
+    "tool": "bst-source-grep",
+    "title": "Verify file blobs when they are read, not before every search",
+    "area": "performance",
+    "priority": "P1",
+    "status": "done",
+    "effort": "M",
+    "problem": "Every search first asks casd to verify every file blob of every selected tree: 16-19 s of the 17.5-20.4 s load on freedesktop-sdk sdk.bst, against 1.4 s of project load. Filename search never reads a file blob, and content search opens the ones it needs.",
+    "proposal": "Ask casd for Directory records only (FetchTree without fetch_file_blobs) for direct CAS searches. When rg fails, name the elements and paths whose blobs are missing. Keep the full check for --backend fuse, --fetch-sources and remote-cache configurations.",
+    "acceptance": [
+      "A missing Directory still reports the element as not cached with exit status 2, with and without a path index.",
+      "A content search that needs a missing blob names the element and path, exits 2 and keeps matches from other files; a search whose filters skip that blob is unaffected.",
+      "Filename and content results on complete caches are identical; load time on the freedesktop-sdk benchmark is reported before and after.",
+      "The documentation states the changed guarantee and its effect on casd's cache expiry."
+    ],
+    "depends_on": [
+      "BSG-024",
+      "BSG-035"
+    ],
+    "evidence": [
+      "Architecture review 2026-12-26 of main 553cfba.",
+      "Load breakdown in BSG-024: https://github.com/rmorozov/bst-utilities/actions/runs/37357218999.",
+      "buildbox-casd FsLocalCas::hasBlob() updates a blob's access time, so today's full check also marks every selected blob as recently used.",
+      "Branch claude/project-thread-fa7or0: test_missing_blobs_are_reported_only_by_searches_that_need_them and test_directory_only_checks_cover_a_single_tree pass.",
+      "Maintainer decision 2026-12-26: checking file contents only when a search reads them is acceptable.",
+      "freedesktop-sdk sdk.bst (https://github.com/rmorozov/bst-utilities/actions/runs/51978913842, 742a717, 2 repeats): median cache checks 2.3 s for a warm-index find and 2.4 s for a content scan, against 15.9 s for the FUSE scenario of the same run, which keeps the full check; load 3.4-3.7 s against 17.0 s. The first search after fetching still took 20.2 s to check directories from a cold page cache. Find (598,531 and 7,987 files) and output-fanout (2,285,455 lines) counts equal the October run 37357218999. -l differs from that FUSE run by 11 of 741,825 files; see BSG-047."
+    ]
+  }
+}

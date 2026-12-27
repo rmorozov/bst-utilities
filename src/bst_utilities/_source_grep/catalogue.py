@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import sys
-
 from . import adapter, cas_layout, option_space, origins, paths, source_cache
+from .ledger import Failure
 
 
-def discover_trees(elements, args, stats, use_fuse, trees=None, option_set=None, need_digest=False):
+def discover_trees(
+    elements, args, ledger, use_fuse, trees=None, option_set=None, need_digest=False
+):
     """
     Group `elements` into `trees` (a new dict unless one is passed in).
 
@@ -16,6 +17,7 @@ def discover_trees(elements, args, stats, use_fuse, trees=None, option_set=None,
     gains that set in its "option_sets" list instead of a second entry.
     FUSE and blob searches (`need_digest`) skip trees without a CAS digest.
     """
+    stats = ledger.stats
     if trees is None:
         trees = {}
     context = f" [options: {option_space.label(option_set)}]" if option_set is not None else ""
@@ -37,19 +39,25 @@ def discover_trees(elements, args, stats, use_fuse, trees=None, option_set=None,
             continue
 
         if status == "unresolved":
-            stats["unresolved_elements"] += 1
-            print(
-                f"ERROR: source refs are unresolved: {label} ({detail}){context}",
-                file=sys.stderr,
+            text = f"source refs are unresolved: {label} ({detail})"
+            ledger.fail(
+                "unresolved_elements",
+                f"ERROR: {text}{context}",
+                Failure(text, "unresolved"),
+                name=label,
             )
             continue
 
         if status == "uncached":
-            stats["uncached_elements"] += 1
-            message = f"ERROR: source tree is not cached: {label}"
+            text = f"source tree is not cached: {label}"
             if detail:
-                message += f" ({detail})"
-            print(message + context, file=sys.stderr)
+                text += f" ({detail})"
+            ledger.fail(
+                "uncached_elements",
+                f"ERROR: {text}{context}",
+                Failure(text, "uncached"),
+                name=label,
+            )
             continue
 
         stats["cached_elements"] += 1
@@ -58,14 +66,16 @@ def discover_trees(elements, args, stats, use_fuse, trees=None, option_set=None,
         digest_value = cas_layout.digest_to_fuse_value(digest_obj)
 
         if digest_value is None or (need_digest and not getattr(digest_obj, "hash", None)):
-            stats["no_digest_elements"] += 1
-
             if use_fuse or need_digest:
-                print(
-                    f"WARNING: could not determine CAS digest for: {label}{context}",
-                    file=sys.stderr,
+                text = f"could not determine CAS digest for: {label}"
+                ledger.fail(
+                    "no_digest_elements",
+                    f"WARNING: {text}{context}",
+                    Failure(text, "no-digest"),
+                    name=label,
                 )
                 continue
+            stats["no_digest_elements"] += 1
 
             tree_key = f"nondigest:{label}:{id(element)}"
         else:
