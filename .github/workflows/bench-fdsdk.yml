@@ -87,10 +87,10 @@ jobs:
           df -h "$WORK"
       - name: Benchmark
         run: |
-          git fetch -q --depth 1 origin 2dc618652df42391abc24cf72748578bbd4dc602
-          git worktree add -q --detach "$WORK/old" FETCH_HEAD
-          python scripts/compare_backends_tmp.py "$WORK/fdsdk" "$WORK/bst.conf" "$TARGET" "$WORK/old/src"
-
+          python scripts/bench_source_grep.py --project "$WORK/fdsdk" \
+            --config "$WORK/bst.conf" --target "$TARGET" --repeats "$REPEATS" \
+            --allow-partial --json-out "$WORK/bench.json" | tee "$WORK/bench.md"
+          cat "$WORK/bench.md" >> "$GITHUB_STEP_SUMMARY"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
