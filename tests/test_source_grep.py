@@ -14,7 +14,6 @@ import pytest
 from bst_utilities._source_grep import (
     adapter,
     application,
-    cas_layout,
     cli,
     matching,
     mounts,
@@ -22,10 +21,12 @@ from bst_utilities._source_grep import (
     processes,
     ripgrep,
     source_cache,
+    submodules,
 )
 from bst_utilities._source_grep import (
     cas as cas_backend,
 )
+from bst_utilities._source_grep.records import Digest
 
 
 def args(*extra):
@@ -126,12 +127,43 @@ def test_selection_does_not_retry_internal_typeerror():
     assert stream.calls == 1
 
 
+def test_missing_buildstream_interfaces_are_named_before_loading(monkeypatch):
+    pytest.importorskip("buildstream")
+    from buildstream._stream import Stream
+    from buildstream.element import Element
+
+    assert adapter.missing_interfaces() == []
+    monkeypatch.delattr(Element, "_cached_sources")
+    monkeypatch.setattr(Stream, "load_selection", lambda self, targets, *, selection: [])
+    with pytest.raises(adapter.UnsupportedBuildStream) as exc:
+        adapter.load_api()
+    assert "BuildStream 2." in str(exc.value) and "it has no " in str(exc.value)
+    assert "Element._cached_sources" in str(exc.value)
+    assert "Stream.load_selection(need_state=)" in str(exc.value)
+
+
+def test_unknown_element_shape_is_not_reported_as_uncached():
+    pytest.importorskip("buildstream")
+    element = SimpleNamespace(sources=lambda: iter([object()]))
+    with pytest.raises(adapter.UnsupportedBuildStream, match="_Element__sources"):
+        adapter.source_tree(element)
+    with pytest.raises(adapter.UnsupportedBuildStream, match="_Element__sources"):
+        adapter.recorded_tree(element)
+
+
+@pytest.mark.parametrize(
+    "arguments", [["x.bst", "p"], ["-a", "p"], ["x.bst", "--find", "*"], ["--list-options"]]
+)
+def test_parsed_arguments_are_read_only(arguments):
+    request = cli.parse_args(arguments)
+    with pytest.raises(AttributeError, match="read-only: option"):
+        request.option = []
+
+
 def test_sources_initialized_before_cache_query():
     calls = []
 
     class Sources:
-        _sources = [object()]
-
         def update_resolved_state(self):
             calls.append("resolve")
 
@@ -139,10 +171,13 @@ def test_sources_initialized_before_cache_query():
             return True
 
         def get_files(self):
-            return "directory"
+            return SimpleNamespace(_get_digest=lambda: Digest("abcdef", 42))
 
     class Element:
-        _sources = Sources()
+        _Element__sources = Sources()
+
+        def sources(self):
+            return iter([object()])
 
         def _query_source_cache(self):
             assert calls == ["resolve"]
@@ -151,7 +186,7 @@ def test_sources_initialized_before_cache_query():
         def _cached_sources(self):
             return True
 
-    assert source_cache.load_source_directory(Element()) == ("directory", "ok", None)
+    assert adapter.source_tree(Element()) == (Digest("abcdef", 42), "ok", None)
 
 
 def test_cache_concurrent_writers_and_newlines(tmp_path, monkeypatch):
@@ -244,16 +279,14 @@ def test_real_buildstream_cas_paths_digest_and_gitreview(tmp_path):
         f.write("hello\n")
     with directory.open_file(".gitreview", mode="w") as f:
         f.write("[gerrit]\nhost=gerrit.example.org\nproject=example/project.git\n")
-    digest = cas_layout.get_cas_directory_digest(directory)
-    assert cas_layout.digest_to_fuse_value(digest) == f"{digest.hash}/{digest.size_bytes}"
-    # Deserialize the tree again, exercising recursive blob traversal.
-    reopened = CasBasedDirectory(cas, digest=digest)
-    assert set(cas_backend.iter_relative_paths(reopened)) == {
+    digest = directory._get_digest()
+    assert set(cas_backend.iter_cas_files(str(tmp_path), digest)) == {
         ".gitreview",
         "nested.txt/hello\nworld.txt",
     }
+    reader = cas_backend.CasTreeReader(str(tmp_path), digest)
     assert (
-        origins.CasGitreviewCache(reopened, "always", True).for_path("nested.txt/hello\nworld.txt")[
+        origins.CasGitreviewCache(reader, "always", True).for_path("nested.txt/hello\nworld.txt")[
             "project"
         ]
         == "example/project.git"
@@ -281,9 +314,10 @@ def test_project_fetch_subprojects_uses_callback(monkeypatch):
         def __init__(self, cwd, context, *, cli_options, fetch_subprojects):
             self.fetch = fetch_subprojects
 
+    junction = SimpleNamespace(_get_full_name=lambda: "sub.bst")
     project = adapter.create_project(Project, object(), args())
-    with pytest.raises(RuntimeError, match="Subproject sources are missing"):
-        project.fetch(["junction"])
+    with pytest.raises(RuntimeError, match="Subproject sources are missing for sub.bst;"):
+        project.fetch([junction])
     fetched = []
     project = adapter.create_project(Project, object(), args("--fetch-subprojects"), fetched.extend)
     project.fetch(["junction"])
@@ -320,15 +354,18 @@ def test_umount_fallback_has_valid_arguments(monkeypatch):
 )
 def test_main_exit_statuses(monkeypatch, tmp_path, capsys, status, paths, expected):
     pytest.importorskip("buildstream")
-    import buildstream._context
-    import buildstream._project
-    import buildstream._stream
 
     class Context:
-        def load(self, config):
+        casdir = str(tmp_path)
+        messenger = SimpleNamespace(set_message_handler=lambda handler: None)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
             pass
 
-        def close(self):
+        def load(self, config):
             pass
 
     class Stream:
@@ -345,21 +382,19 @@ def test_main_exit_statuses(monkeypatch, tmp_path, capsys, status, paths, expect
             pass
 
         def load_selection(self, *args, **kwargs):
-            return [SimpleNamespace(name="test.bst")]
+            return [SimpleNamespace(_get_full_name=lambda: "test.bst")]
 
         def cleanup(self):
             pass
 
-    monkeypatch.setattr(buildstream._context, "Context", Context)
-    monkeypatch.setattr(buildstream._project, "Project", lambda *a, **kw: object())
-    monkeypatch.setattr(buildstream._stream, "Stream", Stream)
-    monkeypatch.setattr(
-        source_cache,
-        "load_source_directory",
-        lambda el: (object() if status == "ok" else None, status, None),
-    )
-    monkeypatch.setattr(cas_layout, "get_cas_directory_digest", lambda d: ("abcdef", 42))
-    monkeypatch.setattr(cas_backend, "iter_relative_paths", lambda d: iter(paths))
+    (tmp_path / "objects").mkdir()
+    api = (Context, lambda *a, **kw: object(), Stream)
+    monkeypatch.setattr(adapter, "load_api", lambda: api)
+    monkeypatch.setattr(source_cache, "prefetch_source_cache_state", lambda *a, **kw: 0)
+    tree = Digest("abcdef", 42) if status == "ok" else None
+    monkeypatch.setattr(adapter, "source_tree", lambda element: (tree, status, None))
+    monkeypatch.setattr(submodules, "check_trees", lambda *a: None)
+    monkeypatch.setattr(cas_backend, "iter_cas_files", lambda cas_dir, digest: iter(paths))
     monkeypatch.setattr(
         sys, "argv", ["bst-source-grep", "test.bst", "--find", "*.txt", "--json", "--no-path-cache"]
     )
@@ -374,6 +409,7 @@ def test_main_exit_statuses(monkeypatch, tmp_path, capsys, status, paths, expect
 def test_direct_cas_walk_matches_buildstream_listing(tmp_path):
     pytest.importorskip("buildstream")
     from buildstream.storage._casbaseddirectory import CasBasedDirectory
+    from buildstream.storage.directory import FileType
 
     cas = BlobStore(tmp_path)
     directory = CasBasedDirectory(cas)
@@ -383,7 +419,12 @@ def test_direct_cas_walk_matches_buildstream_listing(tmp_path):
         with target.open_file(name, mode="w") as f:
             f.write(rel)
     directory.open_directory("only-dirs/nested", create=True)
-    digest = cas_layout.get_cas_directory_digest(directory)
-    expected = list(cas_backend.iter_relative_paths(CasBasedDirectory(cas, digest=digest)))
+    digest = directory._get_digest()
+    reopened = CasBasedDirectory(cas, digest=digest)
+    expected = [
+        path
+        for path in reopened.list_relative_paths()
+        if reopened.stat(path).file_type == FileType.REGULAR_FILE
+    ]
     assert list(cas_backend.iter_cas_files(str(tmp_path), digest)) == expected
     assert expected[:2] == ["a.c", "z.c"]

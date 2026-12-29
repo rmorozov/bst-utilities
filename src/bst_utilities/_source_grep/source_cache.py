@@ -1,121 +1,10 @@
-"""Resolve source cache state and manage cancellable concurrent completeness checks."""
+"""Run cancellable concurrent completeness checks of cached source trees."""
 
 from __future__ import annotations
 
 from collections import deque
 
-
-def source_accessor(element):
-    for attr in ("_Element__sources", "_sources", "sources"):
-        try:
-            obj = getattr(element, attr, None)
-        except Exception:
-            continue
-
-        if obj is not None and hasattr(obj, "get_files"):
-            return obj
-
-    if hasattr(element, "get_files"):
-        return element
-
-    return None
-
-
-def source_count(element, accessor):
-    try:
-        return len(accessor)
-    except Exception:
-        pass
-
-    for obj in (accessor, element):
-        if obj is None:
-            continue
-
-        for attr in ("_sources", "sources", "_Element__sources"):
-            try:
-                value = getattr(obj, attr, None)
-            except Exception:
-                continue
-
-            if isinstance(value, (list, tuple, set)):
-                return len(value)
-
-    return None
-
-
-def _call_get_files(accessor):
-    getter = getattr(accessor, "get_files", None)
-    if getter is None:
-        return None
-
-    return getter() if callable(getter) else getter
-
-
-def load_source_directory(element):
-    accessor = source_accessor(element)
-    if accessor is None:
-        return None, "nosources", None
-
-    count = source_count(element, accessor)
-    if count == 0:
-        return None, "nosources", None
-
-    # need_state=False avoids artifact state, so initialize source keys explicitly.
-    update = getattr(accessor, "update_resolved_state", None)
-    if callable(update):
-        try:
-            update()
-            if not accessor.is_resolved():
-                return (
-                    None,
-                    "unresolved",
-                    "sources have no ref; configure refs or run bst source track",
-                )
-        except Exception as exc:
-            return None, "uncached", str(exc)
-
-    try:
-        query = getattr(element, "_query_source_cache", None)
-    except Exception as exc:
-        return None, "uncached", str(exc)
-
-    if callable(query):
-        try:
-            query()
-        except Exception as exc:
-            return None, "uncached", str(exc)
-
-    try:
-        cached_value = getattr(element, "_cached_sources", None)
-    except Exception as exc:
-        return None, "uncached", str(exc)
-
-    if cached_value is not None:
-        try:
-            cached = cached_value() if callable(cached_value) else cached_value
-        except Exception as exc:
-            return None, "uncached", str(exc)
-
-        if not cached:
-            if count is None:
-                try:
-                    files = _call_get_files(accessor)
-                    if files is not None:
-                        return files, "ok", None
-                except Exception:
-                    pass
-
-            return None, "uncached", None
-
-    try:
-        files = _call_get_files(accessor)
-    except Exception as exc:
-        return None, "uncached", str(exc)
-
-    if files is None:
-        return None, "uncached", "get_files() returned None"
-
-    return files, "ok", None
+from . import adapter
 
 
 def prefetch_source_cache_state(elements, ctx, workers, shared=False, verify_files=True):
@@ -137,16 +26,12 @@ def prefetch_source_cache_state(elements, ctx, workers, shared=False, verify_fil
     record even a single new tree, so no tree is checked once per set.
     Returns the number of trees checked.
     """
-    try:
-        import grpc
-        from buildstream._protos.build.buildgrid import local_cas_pb2
+    import grpc
 
-        cas = ctx.get_cascache()
-        original = cas.contains_directory
-        if getattr(cas, "_remote_cache", True):
-            return 0
-        local_cas = cas._casd.get_local_cas()
-    except Exception:
+    cas = ctx.get_cascache()
+    original = cas.contains_directory
+    local_cas = adapter.local_cas_stub(cas)
+    if local_cas is None:
         return 0
 
     results = getattr(original, "known_directories", None)
@@ -154,31 +39,20 @@ def prefetch_source_cache_state(elements, ctx, workers, shared=False, verify_fil
     digests = {}
     for element in elements:
         try:
-            accessor = source_accessor(element)
-            if accessor is None or not source_count(element, accessor):
-                continue
-            accessor.update_resolved_state()
-            if not accessor.is_resolved():
-                continue
-            proto = accessor._elementsourcescache.load_proto(accessor)
+            digest = adapter.recorded_tree(element)
+        except adapter.UnsupportedBuildStream:
+            raise
         except Exception:
-            continue
-        if proto is not None:
-            key = (proto.files.hash, proto.files.size_bytes)
+            continue  # Cataloguing meets the same error and reports it.
+        if digest is not None:
+            key = (digest.hash, digest.size_bytes)
             if results is None or key not in results:
-                digests[key] = proto.files
+                digests[key] = digest
 
     # A single full check gains no concurrency from one tree; shared loads still
     # record it so later option sets do not check it again.
     if len(digests) < (1 if shared or not verify_files else 2):
         return 0
-
-    def start(digest):
-        request = local_cas_pb2.FetchTreeRequest()
-        request.root_digest.CopyFrom(digest)
-        # True is what BuildStream asks for without a remote cache.
-        request.fetch_file_blobs = verify_files
-        return local_cas.FetchTree.future(request)
 
     installed = results is not None
     if not installed:
@@ -189,7 +63,7 @@ def prefetch_source_cache_state(elements, ctx, workers, shared=False, verify_fil
         while queue or in_flight:
             while queue and len(in_flight) < workers:
                 key, digest = queue.popleft()
-                in_flight.append((key, start(digest)))
+                in_flight.append((key, adapter.start_tree_check(local_cas, digest, verify_files)))
             # Leave the awaited RPC in in_flight so an interrupt cancels it too.
             key, future = in_flight[0]
             try:

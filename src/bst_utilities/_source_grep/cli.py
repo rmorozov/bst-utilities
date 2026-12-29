@@ -340,16 +340,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+class Request(argparse.Namespace):
+    """What the user asked for. Read-only once parse_args() has checked it."""
+
+    __slots__ = ("_frozen",)
+
+    def __setattr__(self, name, value):
+        if getattr(self, "_frozen", False):
+            raise AttributeError(f"parsed arguments are read-only: {name}")
+        super().__setattr__(name, value)
+
+    def freeze(self):
+        self._frozen = True
+        return self
+
+
 def parse_args(argv=None):
     parser = build_parser()
-    args = parser.parse_intermixed_args(argv)
+    args = parser.parse_intermixed_args(argv, Request())
 
     if args.list_options and args.options_template:
         parser.error("--list-options cannot be used together with --options-template")
 
     if args.list_options or args.options_template:
         # These describe the project; a target or pattern is not needed.
-        return args
+        return args.freeze()
 
     if args.all_elements:
         if args.pattern is not None:
@@ -390,7 +405,7 @@ def parse_args(argv=None):
     elif args.jobs < 1:
         parser.error("--jobs must be at least 1")
 
-    return args
+    return args.freeze()
 
 
 DEFAULT_JOBS = 4

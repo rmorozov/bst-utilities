@@ -1,9 +1,7 @@
-import io
 import os
 import shutil
 import subprocess
 import sys
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,9 +15,9 @@ from bst_utilities._source_grep import (
     origins,
     output,
     ripgrep,
-    source_cache,
 )
 from bst_utilities._source_grep.ledger import RunLedger
+from bst_utilities._source_grep.records import Digest, Tree
 
 
 def test_project_options_and_directory_forwarded(tmp_path):
@@ -51,8 +49,6 @@ def test_project_options_and_directory_forwarded(tmp_path):
 
 def test_unresolved_sources_do_not_query_cache():
     class Sources:
-        _sources = [object()]
-
         def get_files(self):
             raise AssertionError("must not get unresolved source files")
 
@@ -63,28 +59,26 @@ def test_unresolved_sources_do_not_query_cache():
             return False
 
     element = SimpleNamespace(
-        _sources=Sources(), _query_source_cache=lambda: pytest.fail("cache query")
+        _Element__sources=Sources(),
+        sources=lambda: [object()],
+        _query_source_cache=lambda: pytest.fail("cache query"),
     )
-    directory, status, detail = source_cache.load_source_directory(element)
-    assert directory is None
+    digest, status, detail = adapter.source_tree(element)
+    assert digest is None
     assert status == "unresolved"
     assert "source track" in detail
 
 
 @pytest.mark.parametrize("unavailable", [False, True])
 def test_cas_gitreview_enrichment_never_aborts_search(unavailable):
-    class Directory:
-        def isfile(self, *args, **kwargs):
-            return True
-
-        @contextmanager
-        def open_file(self, path, mode):
-            assert mode == "rb"
+    class Reader:
+        def read_file(self, path):
+            assert path == ".gitreview"
             if unavailable:
                 raise OSError("missing metadata blob")
-            yield io.BytesIO(b"[gerrit]\nproject=caf\xe9/proj\n")
+            return b"[gerrit]\nproject=caf\xe9/proj\n"
 
-    cache = origins.CasGitreviewCache(Directory(), "always", False)
+    cache = origins.CasGitreviewCache(Reader(), "always", False)
     result = cache.for_path("hello.txt")
     if unavailable:
         assert result is None
@@ -147,7 +141,7 @@ def test_dedup_does_not_retain_normal_output():
 
 def test_emission_errors_are_not_traversal_errors():
     ledger = RunLedger()
-    paths = cas.iter_checked_paths(iter(["a.txt"]), {"digest": "123"}, ledger)
+    paths = cas.iter_checked_paths(iter(["a.txt"]), Tree(Digest("123", 1)), ledger)
     try:
         with pytest.raises(BrokenPipeError):
             for path in paths:

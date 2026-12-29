@@ -6,7 +6,7 @@
     "title": "Separate the request, run state and tree records",
     "area": "maintainability",
     "priority": "P2",
-    "status": "ready",
+    "status": "done",
     "effort": "M",
     "problem": "The argparse namespace carries both the user's request and state written during the run (pins, load_errors, current_project, broken), trees and elements are untyped dictionaries with two shapes, and the 315-line _search() mixes loading, backend choice and cleanup.",
     "proposal": "Keep the parsed request read-only, move run state to its own object, use dataclasses for trees and element entries with one shape for plain and --all-options runs, collect origin metadata while cataloguing, and split _search() into load, catalogue and search steps.",
@@ -20,7 +20,8 @@
       "BSG-044"
     ],
     "evidence": [
-      "Architecture review 2026-12-26 of main 553cfba."
+      "Architecture review 2026-12-26 of main 553cfba.",
+      "Branch claude/project-thread-fa7or0: read-only cli.Request, option_space.Choice, application.Session and records.py; test_parsed_arguments_are_read_only. 126 command lines gave the output, diagnostics and exit status of main 320b931, except a --cas-dir without objects, which --find now refuses. Default benchmark peak RSS 76.6-88.5 MiB against 77.5-89.5 MiB on main."
     ]
   }
 }

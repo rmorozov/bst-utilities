@@ -12,6 +12,7 @@ import pytest
 
 from bst_utilities._source_grep import broken, cli, output, search_fuse, stats
 from bst_utilities._source_grep.ledger import FAILURES, RunLedger
+from bst_utilities._source_grep.records import Digest, ElementEntry, Tree
 
 
 def test_module_help_without_site_packages():
@@ -38,19 +39,19 @@ def test_emitter_preserves_output_contract(capsys, json_mode, origin_mode, line_
     )
     counters = stats.new_stats()
     emitter = output.ResultEmitter(args, output.LineBuffer(), counters)
-    element = {"label": "sub.bst:lib.bst", "recipe": "lib.bst"}
+    element = ElementEntry("sub.bst:lib.bst", "lib.bst")
     origin = {"id": "source-1"}
     emitter.emit_file(element, "file.c", origin)
     emitter.emit_match(element, "file.c", 3, "needle", origin)
     emitter.out.flush()
     lines = capsys.readouterr().out.splitlines()
-    display = "lib.bst" if strip_mode else element["label"]
+    display = "lib.bst" if strip_mode else element.label
     if json_mode:
         expected = [
-            {"type": "file", "element": element["label"], "recipe": display, "path": "file.c"},
+            {"type": "file", "element": element.label, "recipe": display, "path": "file.c"},
             {
                 "type": "match",
-                "element": element["label"],
+                "element": element.label,
                 "recipe": display,
                 "path": "file.c",
                 "line": 3,
@@ -80,17 +81,14 @@ def test_extracted_fuse_backend_orders_output_and_preserves_partial_status(
         directory = tmp_path / str(i)
         directory.mkdir()
         (directory / "file.c").write_text("needle\n")
-        trees[str(i)] = {
-            "digest": str(i),
-            "elements": [{"label": f"{i}.bst", "recipe": f"{i}.bst"}],
-            "gitreview": None,
-        }
+        name = f"{i}.bst"
+        trees[i] = Tree(Digest(str(i), 1), {name: ElementEntry(name, name)})
 
     class Mounts:
         def ensure_mount(self, digest):
-            if failed_mount and digest == "1":
+            if failed_mount and digest == "1/1":
                 raise RuntimeError("fixture mount failure")
-            return str(tmp_path / digest)
+            return str(tmp_path / digest.partition("/")[0])
 
         def release(self, digest):
             pass
@@ -113,8 +111,8 @@ def test_every_failure_kind_is_printed_counted_reported_and_fails_the_run(counte
     ledger.stats["results"] = 1
     assert ledger.exit_status() == 0
     entries = [
-        {"label": "a.bst", "option_sets": [{"arch": "x"}, {"arch": "y"}]},
-        {"label": "b.bst"},
+        ElementEntry("a.bst", "a.bst", option_sets=[{"arch": "x"}, {"arch": "y"}]),
+        ElementEntry("b.bst", "b.bst"),
     ]
     ledger.fail(counter, "ERROR: boom", "boom", stage=FAILURES[counter] or "load", entries=entries)
     assert ledger.stats[counter] == 1

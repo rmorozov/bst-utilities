@@ -7,13 +7,13 @@ import shutil
 import sys
 import time
 import traceback
-from contextlib import closing, nullcontext
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 
 from . import (
     adapter,
     broken,
-    cas_layout,
     catalogue,
     cli,
     discovery,
@@ -31,31 +31,49 @@ from . import stats as metrics
 from .ledger import RunLedger
 
 
-def _load_selection(ctx, Project, Stream, args, ledger, selection, streams, cli_options=None):
+class SetupError(RuntimeError):
+    """Why the search cannot start, in words for the user; reported without a traceback."""
+
+
+@dataclass
+class Session:
+    """One run's BuildStream session: what every load in it shares."""
+
+    args: cli.Request
+    choice: option_space.Choice
+    ledger: RunLedger
+    ctx: Any
+    Project: Any
+    Stream: Any
+    selection: Any
+    streams: list = field(default_factory=list)
+    """Every Stream created, so that the end of the run cleans them up."""
+
+
+def _load_selection(session, cli_options):
     """Create a Stream and toplevel Project for one option set and load the target."""
+    args, ledger = session.args, session.ledger
     # The scheduler only runs for --fetch-subprojects; it calls both
     # callbacks unconditionally, so provide non-interactive ones.
-    stream = Stream(
-        ctx,
+    stream = session.Stream(
+        session.ctx,
         datetime.now(),
         interrupt_callback=lambda: stream.terminate(),
         ticker_callback=lambda: None,
     )
-    # Owned by the caller from here, so a failed load is still cleaned up.
-    streams.append(stream)
+    # Owned by the session from here, so a failed load is still cleaned up.
+    session.streams.append(stream)
     stream.init()
-    project = adapter.create_project(Project, ctx, args, stream.fetch_subprojects, cli_options)
+    project = adapter.create_project(
+        session.Project, session.ctx, args, stream.fetch_subprojects, cli_options
+    )
     stream.set_project(project)
     ledger.project = project
     targets = _targets(args, project)
-    if args.fetch_sources:
+    load_names = adapter.load_for_fetch if args.fetch_sources else adapter.call_load_selection
 
-        def load(names):
-            return adapter.load_for_fetch(stream, names, selection)
-    else:
-
-        def load(names):
-            return adapter.call_load_selection(stream, names, selection)
+    def load(names):
+        return load_names(stream, names, session.selection)
 
     if args.all_elements:
         elements = _load_isolated(
@@ -67,7 +85,7 @@ def _load_selection(ctx, Project, Stream, args, ledger, selection, streams, cli_
         # Elements whose sources failed to fetch are searched as uncached.
         for name, reason in adapter.fetch_loaded(stream, elements).items():
             _report_broken(ledger, "fetch", name, reason)
-    return stream, project, elements
+    return project, elements
 
 
 _BROKEN_MESSAGES = {
@@ -202,20 +220,21 @@ def _targets(args, project):
     return targets
 
 
-def _load_option_set(ctx, Project, Stream, args, ledger, selection, streams, option_set):
+def _load_plain(session):
+    """Load the target with the options asked for, without enumerating any."""
+    choice = session.choice
+    with adapter.empty_flags_overrides(session.ctx, choice.project_name, choice.pinned_empty):
+        return _load_selection(session, choice.pinned)
+
+
+def _load_option_set(session, option_set):
     """Load one --all-options set as the toplevel project and check it took effect."""
-    adapter.reset_toplevel_project(ctx)
-    empty = option_space.empty_flags(option_set, args.flags_options) + args.pinned_empty
-    with adapter.empty_flags_overrides(ctx, args.project_name, empty):
-        _, project, elements = _load_selection(
-            ctx,
-            Project,
-            Stream,
-            args,
-            ledger,
-            selection,
-            streams,
-            option_space.cli_options(args.option, option_set, args.flags_options),
+    choice = session.choice
+    adapter.reset_toplevel_project(session.ctx)
+    empty = option_space.empty_flags(option_set, choice.set_options) + choice.pinned_empty
+    with adapter.empty_flags_overrides(session.ctx, choice.project_name, empty):
+        project, elements = _load_selection(
+            session, option_space.cli_options(choice.pinned, option_set, choice.set_options)
         )
     loaded = adapter.loaded_option_values(project, option_set)
     if loaded != option_set:
@@ -223,33 +242,26 @@ def _load_option_set(ctx, Project, Stream, args, ledger, selection, streams, opt
     return project, elements
 
 
-def _prepare_options(args):
+def _choose_options(args):
     """
-    Read the declarations and merge --options-file with -o.
+    Read the project's declarations and merge --options-file with -o, which wins.
 
-    Sets args.option to the pins passed on the command line (file pins first,
-    so -o wins), args.pinned_empty to pinned empty flags (applied as
-    overrides, which the command line cannot express) and args.restrictions.
-    Returns an exit status on error, else None.
+    Raises for a file that does not fit the project or needs --all-options.
     """
-    args.project_name, args.declarations, junction_includes = adapter.declared_options(
-        args.directory
-    )
+    project_name, declarations, junction_includes = adapter.declared_options(args.directory)
     for name in junction_includes:
         print(
             f"NOTE: project.conf includes {name} from a junction; options declared "
             "there are not listed or enumerated",
             file=sys.stderr,
         )
-    args.flags_options = {d.name for d in args.declarations if d.type in option_space.SET_TYPES}
     pins, restrictions = {}, {}
     if args.options_file:
         try:
             raw = adapter.load_options_file(args.options_file)
-            pins, restrictions = option_space.parse_options_file(raw, args.declarations)
+            pins, restrictions = option_space.parse_options_file(raw, declarations)
         except option_space.OptionsFileError as exc:
-            print(f"error: {args.options_file}: {exc}", file=sys.stderr)
-            return 2
+            raise SetupError(f"{args.options_file}: {exc}") from exc
 
     for name, value in args.option:
         pins[name] = value
@@ -259,42 +271,30 @@ def _prepare_options(args):
         # Without enumeration, a one-value list is just a pin.
         for name in [name for name, values in restrictions.items() if len(values) == 1]:
             pins[name] = restrictions.pop(name)[0]
+        if restrictions:
+            raise SetupError(
+                f"{args.options_file} lists several values for {', '.join(restrictions)}; "
+                "that needs --all-options"
+            )
 
-    if restrictions and not (args.all_options or args.list_options or args.options_template):
-        names = ", ".join(restrictions)
-        print(
-            f"error: {args.options_file} lists several values for {names}; "
-            "that needs --all-options",
-            file=sys.stderr,
-        )
-        return 2
-
-    args.pinned_empty = [
-        name for name, value in pins.items() if value == "" and name in args.flags_options
-    ]
-    args.option = [(name, value) for name, value in pins.items() if name not in args.pinned_empty]
-    args.pins = pins
-    args.restrictions = restrictions
-    return None
+    return option_space.Choice(pins, restrictions, declarations, project_name)
 
 
 def _describe_options(args):
     """--list-options and --options-template: print and exit."""
     try:
         adapter.load_api()
-        status = _prepare_options(args)
+        choice = _choose_options(args)
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    if status is not None:
-        return status
     if args.options_template:
         text = option_space.render_template(
-            args.project_name, args.declarations, args.pins, args.restrictions
+            choice.project_name, choice.declarations, choice.pins, choice.restrictions
         )
     else:
         text = option_space.render_listing(
-            args.declarations, args.pins, args.restrictions, _only_listed(args)
+            choice.declarations, choice.pins, choice.restrictions, _only_listed(args)
         )
     sys.stdout.write(text)
     return 0
@@ -305,11 +305,11 @@ def _only_listed(args):
     return bool(args.options_file) and args.unlisted_options == "keep"
 
 
-def _plan_option_sets(args, stats):
-    """Return the option sets to load for --all-options, or None on error."""
-    declarations = args.declarations
-    axes, held = option_space.plan(declarations, args.pins, args.restrictions, _only_listed(args))
-    args.planned_options = {d.name for d in declarations} | set(args.pins)
+def _plan_option_sets(args, choice, stats):
+    """The option sets --all-options loads; raises when there are too many."""
+    axes, held = option_space.plan(
+        choice.declarations, choice.pins, choice.restrictions, _only_listed(args)
+    )
 
     for name, reason in held:
         if reason not in ("pinned", option_space.NOT_IN_FILE):
@@ -325,18 +325,16 @@ def _plan_option_sets(args, stats):
     size = option_space.space_size(axes)
     if size > args.max_option_sets:
         counts = ", ".join(f"{axis.name}={axis.count}" for axis in axes)
-        print(
-            f"error: --all-options would load {size} option sets ({counts}), more than "
+        raise SetupError(
+            f"--all-options would load {size} option sets ({counts}), more than "
             f"--max-option-sets {args.max_option_sets}\n"
             "hint: pin or narrow options with -o KEY VALUE or --options-file "
-            "(start from --options-template), or raise --max-option-sets",
-            file=sys.stderr,
+            "(start from --options-template), or raise --max-option-sets"
         )
-        return None
 
     stats["option_sets_planned"] = size
     # Lazily: a large --max-option-sets must not materialize every set up front.
-    return option_space.iter_option_sets(axes, declarations)
+    return option_space.iter_option_sets(axes, choice.declarations)
 
 
 def _duration(seconds):
@@ -406,10 +404,10 @@ def _report_option_set_failure(args, ledger, option_set, exc):
     )
 
 
-def _warn_unplanned_options(args, project):
+def _warn_unplanned_options(project, known):
     """Options declared in junction includes were not enumerated; say so once each."""
-    for name in sorted(adapter.project_option_names(project) - args.planned_options):
-        args.planned_options.add(name)
+    for name in sorted(adapter.project_option_names(project) - known):
+        known.add(name)
         print(
             f"NOTE: option {name} is declared in a file included from a junction "
             "and was not enumerated; pin it with -o to search another value",
@@ -465,6 +463,185 @@ def _main() -> int:
     return status if published else 2
 
 
+def _load_api():
+    try:
+        return adapter.load_api()
+    except adapter.UnsupportedBuildStream:
+        raise
+    except Exception as exc:
+        raise SetupError(f"unable to import BuildStream internals: {exc}") from exc
+
+
+def _choose_backend(args):
+    """
+    "names" lists filenames and "blobs" searches contents, both straight from
+    CAS; "fuse" mounts the trees and runs rg on them.
+    """
+    if args.find is not None and args.backend in ("auto", "cas"):
+        return "names"
+    if args.backend == "cas" or (args.backend == "auto" and matching.blob_search_supported(args)):
+        return "blobs"
+    return "fuse"
+
+
+def _find_tools(args, backend):
+    """Check the programs `backend` runs; returns the buildbox-fuse path, if it needs one."""
+    if backend == "names":
+        return None
+    if shutil.which("rg") is None:
+        search = "FUSE/content search" if backend == "fuse" else "content search"
+        raise SetupError(f"ripgrep (`rg`) is required for {search} but was not found")
+    if backend == "blobs":
+        return None
+
+    buildbox_fuse = discovery.find_buildbox_fuse(args)
+    if buildbox_fuse is None or not os.path.isfile(buildbox_fuse):
+        raise SetupError(
+            "could not find buildbox-fuse.\n"
+            "hint: pass --buildbox-fuse /path/to/buildbox-fuse\n"
+            "hint: or set BUILDBOX_FUSE=/path/to/buildbox-fuse"
+        )
+    if not os.access(buildbox_fuse, os.X_OK):
+        raise SetupError(
+            f"buildbox-fuse found but is not executable: {buildbox_fuse}\n"
+            "hint: chmod +x that file, or provide an executable wrapper via --buildbox-fuse"
+        )
+    return buildbox_fuse
+
+
+def _find_cas_dir(args, ctx, backend):
+    """The local CAS that --cas-dir names or BuildStream uses."""
+    if args.cas_dir:
+        cas_dir = os.path.abspath(os.path.expanduser(args.cas_dir))
+    else:
+        cas_dir = adapter.cas_directory(ctx)
+    if backend == "fuse":
+        if not os.path.isdir(cas_dir):
+            raise SetupError(
+                f"CAS directory does not exist: {cas_dir}\n"
+                "hint: use --cas-dir to specify it explicitly"
+            )
+    elif not os.path.isdir(os.path.join(cas_dir, "objects")):
+        raise SetupError(
+            f"no local CAS objects directory in {cas_dir}\nhint: use --cas-dir to specify it"
+        )
+    return cas_dir
+
+
+def _load_trees(session, backend):
+    """Load the target, once per option set, and catalogue its cached source trees."""
+    args, choice, ledger = session.args, session.choice, session.ledger
+    stats = ledger.stats
+    load_start = time.monotonic()
+    session.ctx.load(args.config)
+
+    option_sets = [None]
+    if args.all_options:
+        option_sets = _plan_option_sets(args, choice, stats)
+    known_options = {d.name for d in choice.declarations} | set(choice.pins)
+    progress = _Progress(stats.get("option_sets_planned", 1))
+
+    trees = {}
+    loaded_any = False
+    discover_seconds = 0.0
+    for option_set in option_sets:
+        ledger.project = None
+        try:
+            if option_set is None:
+                project, elements = _load_plain(session)
+            else:
+                project, elements = _load_option_set(session, option_set)
+        except adapter.UnsupportedBuildStream:
+            raise
+        except Exception as exc:
+            if option_set is None or isinstance(exc, BrokenPipeError):
+                raise
+            _report_option_set_failure(args, ledger, option_set, exc)
+            progress.step()
+            continue
+        if option_set is not None:
+            stats["option_sets"] += 1
+            _warn_unplanned_options(project, known_options)
+        elapsed = time.monotonic() - load_start
+        stats["project_load_seconds"] = elapsed - stats["cache_check_seconds"] - discover_seconds
+
+        phase_start = time.monotonic()
+        stats["cache_checks"] += source_cache.prefetch_source_cache_state(
+            elements,
+            session.ctx,
+            min(source_cache.CACHE_CHECK_WORKERS, 2 * (os.cpu_count() or 1)),
+            shared=args.all_options,
+            # Direct CAS searches notice a missing file blob when they
+            # need it; a mount or an explicit fetch wants whole trees.
+            verify_files=backend == "fuse" or args.fetch_sources,
+        )
+        stats["cache_check_seconds"] += time.monotonic() - phase_start
+        phase_start = time.monotonic()
+        catalogue.discover_trees(elements, args, ledger, trees, option_set)
+        discover_seconds += time.monotonic() - phase_start
+        loaded_any = True
+        if option_set is not None:
+            # Drop this set's element graph, so memory does not grow with
+            # every option set.
+            del project, elements
+            adapter.release_load_state()
+            del session.streams[1:]
+        progress.step()
+
+    if not loaded_any:
+        raise SetupError("no option set could be loaded")
+    return trees
+
+
+def _search_trees(session, backend, buildbox_fuse, trees, cas_dir, out):
+    """Run the backend over the catalogued trees; returns the exit status."""
+    args, ledger = session.args, session.ledger
+    submodules.check_trees(trees, ledger, cas_dir)
+    emitter = output.ResultEmitter(args, out, ledger.stats)
+    if backend == "blobs":
+        return search_blobs.search_blobs(trees, args, ledger, cas_dir, emitter)
+    if backend == "names":
+        return search_cas.search_cas(trees, args, ledger, cas_dir, emitter)
+
+    mount_manager = mounts.FuseMountManager(
+        buildbox_fuse=buildbox_fuse,
+        cas_dir=cas_dir,
+        mount_base=args.mount_dir,
+        digest_function=args.digest_function,
+        keep_mounts=args.keep_mounts,
+        force_unmount=args.force_unmount,
+    )
+    try:
+        return search_fuse.search_fuse(trees, args, ledger, mount_manager, emitter)
+    finally:
+        mount_manager.cleanup()
+        ledger.stats["peak_mounts"] = mount_manager.peak
+        ledger.stats["fuse_processes"] = mount_manager.started
+
+
+def _run_session(session, backend, buildbox_fuse, out):
+    """Load, catalogue and search inside an open BuildStream context."""
+    start = time.monotonic()
+    trees = _load_trees(session, backend)
+    cas_dir = _find_cas_dir(session.args, session.ctx, backend)
+    session.ledger.stats["load_seconds"] = time.monotonic() - start
+    if not trees:
+        return session.ledger.exit_status()
+    return _search_trees(session, backend, buildbox_fuse, trees, cas_dir, out)
+
+
+def _report_abort(args, exc) -> int:
+    """Print the exception that ended the run; returns the exit status."""
+    if isinstance(exc, (SetupError, adapter.UnsupportedBuildStream)):
+        print(f"error: {exc}", file=sys.stderr)
+    elif args.traceback:
+        traceback.print_exc()
+    else:
+        print(f"ERROR: {exc!r}", file=sys.stderr)
+        print("Hint: rerun with --traceback for details.", file=sys.stderr)
+    return 2
+
+
 def _search(args, ledger) -> int:
     for stream_name in (sys.stdout, sys.stderr):
         if hasattr(stream_name, "reconfigure"):
@@ -474,269 +651,37 @@ def _search(args, ledger) -> int:
                 pass
 
     start_time = time.monotonic()
-
-    use_fuse = True
-    use_blobs = False
-    if args.find is not None and args.backend in ("auto", "cas"):
-        use_fuse = False
-    elif args.backend == "cas" or (args.backend == "auto" and matching.blob_search_supported(args)):
-        use_fuse = False
-        use_blobs = True
-
-    buildbox_fuse = None
-
-    if use_blobs and shutil.which("rg") is None:
-        print(
-            "error: ripgrep (`rg`) is required for content search but was not found",
-            file=sys.stderr,
-        )
-        return 2
-
-    if use_fuse:
-        if shutil.which("rg") is None:
-            print(
-                "error: ripgrep (`rg`) is required for FUSE/content search but was not found",
-                file=sys.stderr,
-            )
-            return 2
-
-        buildbox_fuse = discovery.find_buildbox_fuse(args)
-
-        if buildbox_fuse is None or not os.path.isfile(buildbox_fuse):
-            print(
-                "error: could not find buildbox-fuse.\n"
-                "hint: pass --buildbox-fuse /path/to/buildbox-fuse\n"
-                "hint: or set BUILDBOX_FUSE=/path/to/buildbox-fuse",
-                file=sys.stderr,
-            )
-            return 2
-
-        if not os.access(buildbox_fuse, os.X_OK):
-            print(
-                f"error: buildbox-fuse found but is not executable: {buildbox_fuse}",
-                file=sys.stderr,
-            )
-            print(
-                "hint: chmod +x that file, or provide an executable wrapper via --buildbox-fuse",
-                file=sys.stderr,
-            )
-            return 2
-
-    stats = ledger.stats
+    backend = _choose_backend(args)
 
     try:
-        Context, Project, Stream = adapter.load_api()
+        buildbox_fuse = _find_tools(args, backend)
+        Context, Project, Stream = _load_api()
+        choice = option_space.Choice(dict(args.option))
+        if args.all_options or args.options_file:
+            choice = _choose_options(args)
     except Exception as exc:
-        print(
-            f"error: unable to import BuildStream internals: {exc}",
-            file=sys.stderr,
-        )
+        print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    args.pinned_empty = []
-    if args.all_options or args.options_file:
-        try:
-            status = _prepare_options(args)
-        except Exception as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 2
-        if status is not None:
-            return status
-
-    selection = adapter.make_selection(args.deps)
-
     context = Context()
-    adapter.attach_dummy_message_handler(context)
-
-    if hasattr(context, "__enter__") and hasattr(context, "__exit__"):
-        ctx_manager = context
-    elif hasattr(context, "close"):
-        ctx_manager = closing(context)
-    else:
-        ctx_manager = nullcontext(context)
-
+    adapter.silence_messages(context)
+    session = Session(
+        args, choice, ledger, context, Project, Stream, adapter.make_selection(args.deps)
+    )
     exit_code = 2
-    streams = []
-    mount_manager = None
     out = output.LineBuffer()
 
     try:
-        with ctx_manager as ctx:
-            if ctx is None:
-                ctx = context
-
+        with context:
             try:
-                load_start = time.monotonic()
-
-                ctx.load(args.config)
-                adapter.attach_dummy_message_handler(ctx)
-
-                option_sets = [None]
-                if args.all_options:
-                    option_sets = _plan_option_sets(args, stats)
-                    if option_sets is None:
-                        exit_code = 2
-                        return exit_code
-                progress = _Progress(stats.get("option_sets_planned", 1))
-
-                trees = {}
-                loaded_any = False
-                discover_seconds = 0.0
-                for option_set in option_sets:
-                    ledger.project = None
-                    try:
-                        if option_set is None:
-                            with adapter.empty_flags_overrides(
-                                ctx, getattr(args, "project_name", None), args.pinned_empty
-                            ):
-                                _, project, elements = _load_selection(
-                                    ctx, Project, Stream, args, ledger, selection, streams
-                                )
-                        else:
-                            project, elements = _load_option_set(
-                                ctx, Project, Stream, args, ledger, selection, streams, option_set
-                            )
-                    except (KeyboardInterrupt, BrokenPipeError):
-                        raise
-                    except Exception as exc:
-                        if option_set is None:
-                            raise
-                        _report_option_set_failure(args, ledger, option_set, exc)
-                        progress.step()
-                        continue
-                    if option_set is not None:
-                        stats["option_sets"] += 1
-                        _warn_unplanned_options(args, project)
-                    elapsed = time.monotonic() - load_start
-                    stats["project_load_seconds"] = (
-                        elapsed - stats["cache_check_seconds"] - discover_seconds
-                    )
-
-                    phase_start = time.monotonic()
-                    stats["cache_checks"] += source_cache.prefetch_source_cache_state(
-                        elements,
-                        ctx,
-                        min(source_cache.CACHE_CHECK_WORKERS, 2 * (os.cpu_count() or 1)),
-                        shared=args.all_options,
-                        # Direct CAS searches notice a missing file blob when they
-                        # need it; a mount or an explicit fetch wants whole trees.
-                        verify_files=use_fuse or args.fetch_sources,
-                    )
-                    stats["cache_check_seconds"] += time.monotonic() - phase_start
-                    phase_start = time.monotonic()
-                    catalogue.discover_trees(
-                        elements, args, ledger, use_fuse, trees, option_set, need_digest=use_blobs
-                    )
-                    discover_seconds += time.monotonic() - phase_start
-                    loaded_any = True
-                    if option_set is not None:
-                        # Keep only what the trees reference, so memory does not
-                        # grow with every option set.
-                        del project, elements
-                        adapter.release_load_state()
-                        del streams[1:]
-                    progress.step()
-
-                if not loaded_any:
-                    print("error: no option set could be loaded", file=sys.stderr)
-                    exit_code = 2
-                    return exit_code
-
-                cas_dir = None
-
-                if not use_fuse:
-                    # Optional fast path for CAS-direct traversal; fall back to
-                    # BuildStream directory objects when the layout is unknown.
-                    try:
-                        cas_dir = cas_layout.find_cas_dir(ctx, args)
-                    except Exception:
-                        cas_dir = None
-                    if cas_dir and not os.path.isdir(os.path.join(cas_dir, "objects")):
-                        cas_dir = None
-                    if use_blobs and cas_dir is None:
-                        print(
-                            "error: could not find the local CAS objects directory\n"
-                            "hint: use --cas-dir to specify it, or --backend fuse",
-                            file=sys.stderr,
-                        )
-                        exit_code = 2
-                        return exit_code
-
-                if use_fuse:
-                    cas_dir = cas_layout.find_cas_dir(ctx, args)
-
-                    if not os.path.isdir(cas_dir):
-                        print(
-                            f"error: CAS directory does not exist: {cas_dir}\n"
-                            "hint: use --cas-dir to specify it explicitly",
-                            file=sys.stderr,
-                        )
-                        exit_code = 2
-                        return exit_code
-
-                stats["load_seconds"] = time.monotonic() - load_start
-
-                if not trees:
-                    exit_code = ledger.exit_status()
-                    return exit_code
-
-                # ------------------------------------------------------------
-                # Emission helpers
-                # ------------------------------------------------------------
-
-                submodules.check_trees(trees, ledger, cas_dir)
-                emitter = output.ResultEmitter(args, out, stats)
-
-                # ------------------------------------------------------------
-                # CAS-direct filename search
-                # ------------------------------------------------------------
-
-                if use_blobs:
-                    exit_code = search_blobs.search_blobs(trees, args, ledger, cas_dir, emitter)
-                    return exit_code
-
-                if not use_fuse:
-                    exit_code = search_cas.search_cas(trees, args, ledger, cas_dir, emitter)
-                    return exit_code
-
-                # ------------------------------------------------------------
-                # FUSE mount phase
-                # ------------------------------------------------------------
-
-                mount_manager = mounts.FuseMountManager(
-                    buildbox_fuse=buildbox_fuse,
-                    cas_dir=cas_dir,
-                    mount_base=args.mount_dir,
-                    digest_function=args.digest_function,
-                    keep_mounts=args.keep_mounts,
-                    force_unmount=args.force_unmount,
-                )
-
-                exit_code = search_fuse.search_fuse(trees, args, ledger, mount_manager, emitter)
-
-            except (KeyboardInterrupt, BrokenPipeError):
+                exit_code = _run_session(session, backend, buildbox_fuse, out)
+            except BrokenPipeError:
                 raise
-
             except Exception as exc:
-                if args.traceback:
-                    traceback.print_exc()
-                else:
-                    print(f"ERROR: {exc!r}", file=sys.stderr)
-                    print(
-                        "Hint: rerun with --traceback for details.",
-                        file=sys.stderr,
-                    )
-                exit_code = 2
-
+                exit_code = _report_abort(args, exc)
             finally:
-                try:
-                    if mount_manager is not None:
-                        mount_manager.cleanup()
-                        stats["peak_mounts"] = mount_manager.peak
-                        stats["fuse_processes"] = mount_manager.started
-                finally:
-                    for stream in streams:
-                        adapter.cleanup_stream(stream)
+                for stream in session.streams:
+                    adapter.cleanup_stream(stream)
 
     except BrokenPipeError:
         raise
@@ -746,25 +691,17 @@ def _search(args, ledger) -> int:
         exit_code = 130
 
     except Exception as exc:
-        if args.traceback:
-            traceback.print_exc()
-        else:
-            print(f"ERROR: {exc!r}", file=sys.stderr)
-            print(
-                "Hint: rerun with --traceback for details.",
-                file=sys.stderr,
-            )
-        exit_code = 2
+        exit_code = _report_abort(args, exc)
 
     finally:
         out.flush()
         sys.stdout.flush()
 
-        stats["total_seconds"] = time.monotonic() - start_time
-        stats["peak_rss_mib"] = metrics.peak_rss_mib()
+        ledger.stats["total_seconds"] = time.monotonic() - start_time
+        ledger.stats["peak_rss_mib"] = metrics.peak_rss_mib()
 
         if args.stats:
-            metrics.print_stats(stats)
+            metrics.print_stats(ledger.stats)
 
     return exit_code
 

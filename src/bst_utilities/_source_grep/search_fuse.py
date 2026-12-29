@@ -14,32 +14,24 @@ def search_fuse(trees, args, ledger, mount_manager, emitter):
     emit_file = emitter.emit_file
     emit_match = emitter.emit_match
     out = emitter.out
-    source_info_cache = {}
 
     def fail(tree, kind, error):
         what = "failed to mount tree" if kind == "mount" else "tree"
-        message = f"ERROR: {what} {tree['digest']}: {error}"
-        ledger.fail(f"{kind}_errors", message, error, entries=tree["elements"])
+        message = f"ERROR: {what} {tree.digest}: {error}"
+        ledger.fail(f"{kind}_errors", message, error, entries=tree.elements)
 
     def emit_tree_matches(tree, matches):
         with closing(matches):
             for kind, rel_path, line_number, text in matches:
-                for element_info in tree["elements"]:
-                    origin = origins.get_origin_for_element_path(
-                        element_info,
-                        rel_path,
-                        tree,
-                        args,
-                        source_info_cache,
-                    )
+                for element_info in tree.elements:
+                    origin = origins.get_origin_for_element_path(element_info, rel_path, tree, args)
                     if kind == "file":
                         emit_file(element_info, rel_path, origin)
                     else:
                         emit_match(element_info, rel_path, line_number, text, origin)
 
     def attach_gitreview(tree, mountpoint):
-        tree["mountpoint"] = mountpoint
-        tree["gitreview"] = origins.MountedGitreviewCache(
+        tree.gitreview = origins.MountedGitreviewCache(
             mountpoint,
             args.gitreview_mode,
             args.gitreview_nearest,
@@ -47,8 +39,8 @@ def search_fuse(trees, args, ledger, mount_manager, emitter):
 
     def release_tree(tree):
         phase_start = time.monotonic()
-        tree["gitreview"] = None
-        mount_manager.release(tree["digest"])
+        tree.gitreview = None
+        mount_manager.release(str(tree.digest))
         return time.monotonic() - phase_start
 
     tree_list = list(trees.values())
@@ -65,7 +57,7 @@ def search_fuse(trees, args, ledger, mount_manager, emitter):
         for tree in tree_list:
             phase_start = time.monotonic()
             try:
-                mountpoint = mount_manager.ensure_mount(tree["digest"])
+                mountpoint = mount_manager.ensure_mount(str(tree.digest))
             except Exception as exc:
                 fail(tree, "mount", exc)
                 continue
@@ -98,7 +90,7 @@ def search_fuse(trees, args, ledger, mount_manager, emitter):
             result = {"error": None, "kind": None, "spool": None}
             phase_start = time.monotonic()
             try:
-                mountpoint = mount_manager.ensure_mount(tree["digest"])
+                mountpoint = mount_manager.ensure_mount(str(tree.digest))
             except Exception as exc:
                 result.update(kind="mount", error=str(exc))
                 return result

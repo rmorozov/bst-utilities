@@ -8,6 +8,7 @@ import pytest
 
 from bst_utilities._source_grep import broken, matching, origins, submodules
 from bst_utilities._source_grep.ledger import RunLedger
+from bst_utilities._source_grep.records import Digest, ElementEntry, Tree
 
 
 class FakeReader:
@@ -90,21 +91,14 @@ def test_tree_without_gitmodules_reads_one_file():
     assert reads == [".gitmodules"]
 
 
-def test_check_trees_warns_and_reports_without_failing(capsys):
-    class Index(submodules.SubmoduleIndex):
-        pass
-
-    tree = {"digest": "d/1", "elements": [{"label": "a.bst"}, {"label": "b.bst"}]}
+def test_check_trees_warns_and_reports_without_failing(monkeypatch, capsys):
+    tree = Tree(Digest("d", 1), {n: ElementEntry(n, n) for n in ("a.bst", "b.bst")})
     reader = FakeReader(
         {".gitmodules": GITMODULES, "third_party/lib/a.c": b""}, {"third_party/off"}
     )
     ledger = RunLedger(broken.BrokenReport())
-    original = submodules.make_index
-    submodules.make_index = lambda tree, cas_dir: Index(reader)
-    try:
-        submodules.check_trees({"d/1": tree}, ledger, None)
-    finally:
-        submodules.make_index = original
+    monkeypatch.setattr(submodules.cas, "CasTreeReader", lambda cas_dir, digest: reader)
+    submodules.check_trees({tree.digest: tree}, ledger, None)
     assert ledger.stats["unstaged_submodules"] == 2
     # A gap in the sources, not a failed search.
     assert ledger.exit_status() == 1
@@ -112,7 +106,7 @@ def test_check_trees_warns_and_reports_without_failing(capsys):
     assert "WARNING: a.bst, b.bst: submodule third_party/off (https://example.org/off.git)" in err
     assert "directory is empty" in err and "directory is missing" in err
     assert len(ledger.report) == 4
-    assert tree["submodules"].for_path("third_party/lib/a.c")["name"] == "lib"
+    assert tree.submodules.for_path("third_party/lib/a.c")["name"] == "lib"
 
 
 def test_gitreview_of_a_submodule_file_comes_from_its_own_root():
@@ -345,7 +339,7 @@ def test_every_started_group_is_stopped_when_emission_fails(tmp_path, monkeypatc
     monkeypatch.setattr(
         search_blobs,
         "tree_entries",
-        lambda tree, cas_dir, matcher, stats: blobs[tree["digest"]],
+        lambda tree, cas_dir, matcher, stats: blobs[tree.digest.hash],
     )
 
     def finish(self, hits):
@@ -362,7 +356,7 @@ def test_every_started_group_is_stopped_when_emission_fails(tmp_path, monkeypatc
             raise BrokenPipeError
 
     trees = {
-        name: {"digest": name, "elements": [{"label": f"{name}.bst", "element": None}]}
+        name: Tree(Digest(name, 1), {f"{name}.bst": ElementEntry(f"{name}.bst", f"{name}.bst")})
         for name in blobs
     }
     args = types.SimpleNamespace(

@@ -9,6 +9,7 @@ import pytest
 from bst_utilities._source_grep import adapter, catalogue, cli, option_space, output, stats
 from bst_utilities._source_grep.ledger import RunLedger
 from bst_utilities._source_grep.option_space import Declaration
+from bst_utilities._source_grep.records import ElementEntry
 
 
 def test_option_values_per_type():
@@ -34,7 +35,7 @@ def test_cap_is_checked_without_enumerating_flags(monkeypatch):
     assert option_space.space_size(axes) == 2**65
 
 
-def test_application_rejects_flags_explosion_before_enumerating(monkeypatch, capsys):
+def test_application_rejects_flags_explosion_before_enumerating(monkeypatch):
     from bst_utilities._source_grep import application
 
     many = Declaration("f", "flags", tuple(f"flag{i}" for i in range(40)), "")
@@ -43,9 +44,11 @@ def test_application_rejects_flags_explosion_before_enumerating(monkeypatch, cap
         option_space, "option_values", lambda d: pytest.fail("enumerated before cap")
     )
     args = cli.parse_args(["t.bst", "--find", "*", "--all-options"])
-    assert application._prepare_options(args) is None
-    assert application._plan_option_sets(args, stats.new_stats()) is None
-    assert "would load 1099511627776 option sets (f=1099511627776)" in capsys.readouterr().err
+    choice = application._choose_options(args)
+    with pytest.raises(
+        application.SetupError, match=r"would load 1099511627776 option sets \(f=1099511627776\)"
+    ):
+        application._plan_option_sets(args, choice, stats.new_stats())
 
 
 def test_plan_holds_pinned_and_element_mask_options():
@@ -116,13 +119,7 @@ def test_cli_accepts_all_options_and_validates_cap():
 
 def _fake_tree_sources(monkeypatch):
     """Fake elements carry their name and the digest of their source tree."""
-    from bst_utilities._source_grep import cas_layout, source_cache
-
-    monkeypatch.setattr(
-        source_cache, "load_source_directory", lambda element: (element, "ok", None)
-    )
-    monkeypatch.setattr(cas_layout, "get_cas_directory_digest", lambda directory: directory)
-    monkeypatch.setattr(cas_layout, "digest_to_fuse_value", lambda element: element.digest)
+    monkeypatch.setattr(adapter, "source_tree", lambda element: (element.digest, "ok", None))
     monkeypatch.setattr(adapter, "element_label", lambda element: element.name)
 
 
@@ -138,14 +135,13 @@ def test_option_sets_merge_per_element_and_tree(monkeypatch, strip):
     counters = ledger.stats
     x, y, z = {"flavour": "x"}, {"flavour": "y"}, {"flavour": "z"}
     trees = {}
-    catalogue.discover_trees([lib_x, app], args, ledger, True, trees, x)
-    catalogue.discover_trees([lib_y, app], args, ledger, True, trees, y)
-    catalogue.discover_trees([lib_z], args, ledger, True, trees, z)
+    catalogue.discover_trees([lib_x, app], args, ledger, trees, x)
+    catalogue.discover_trees([lib_y, app], args, ledger, trees, y)
+    catalogue.discover_trees([lib_z], args, ledger, trees, z)
 
     assert list(trees) == ["d1/1", "d3/1", "d2/1"]
     attribution = {
-        digest: [(e["label"], e["option_sets"]) for e in tree["elements"]]
-        for digest, tree in trees.items()
+        digest: [(e.label, e.option_sets) for e in tree.elements] for digest, tree in trees.items()
     }
     assert attribution == {
         "d1/1": [("lib", [x, z])],
@@ -160,8 +156,9 @@ def test_single_load_keeps_element_records_unchanged(monkeypatch):
     lib = SimpleNamespace(name="lib", digest="d1/1")
     _fake_tree_sources(monkeypatch)
     args = SimpleNamespace(strip_junctions=False, origin=False)
-    trees = catalogue.discover_trees([lib], args, RunLedger(), True)
-    assert trees["d1/1"]["elements"] == [{"element": lib, "label": "lib", "recipe": "lib"}]
+    trees = {}
+    catalogue.discover_trees([lib], args, RunLedger(), trees)
+    assert list(trees["d1/1"].elements) == [ElementEntry("lib", "lib")]
 
 
 @pytest.mark.parametrize("json_mode", [False, True])
@@ -169,7 +166,7 @@ def test_json_records_carry_option_sets(capsys, json_mode):
     args = SimpleNamespace(json=json_mode, origin=False, line_number=False, strip_junctions=False)
     emitter = output.ResultEmitter(args, output.LineBuffer(), stats.new_stats())
     sets = [{"flavour": "x"}, {"flavour": "y"}]
-    element = {"label": "lib.bst", "recipe": "lib.bst", "option_sets": sets}
+    element = ElementEntry("lib.bst", "lib.bst", option_sets=sets)
     emitter.emit_file(element, "a.c")
     emitter.emit_match(element, "a.c", 1, "needle")
     emitter.out.flush()
@@ -312,11 +309,11 @@ def test_strip_dedup_keeps_json_attribution_of_distinct_trees(capsys):
         off, on = {"debug": "false"}, {"debug": "true"}
         # lib.bst reaches two different trees with the same matched path and line.
         for option_set in (off, on):
-            element = {"label": "lib.bst", "recipe": "lib.bst", "option_sets": [option_set]}
+            element = ElementEntry("lib.bst", "lib.bst", option_sets=[option_set])
             emitter.emit_file(element, "common.c")
             emitter.emit_match(element, "common.c", 3, "needle")
         # A second junction instance of the same tree and sets still collapses.
-        element = {"label": "sub.bst:lib.bst", "recipe": "lib.bst", "option_sets": [on]}
+        element = ElementEntry("sub.bst:lib.bst", "lib.bst", option_sets=[on])
         emitter.emit_match(element, "common.c", 3, "needle")
         emitter.out.flush()
         return capsys.readouterr().out.splitlines()
@@ -486,9 +483,8 @@ def test_cap_counts_only_what_the_options_file_varies(monkeypatch, capsys):
     )
     monkeypatch.setattr(adapter, "load_options_file", lambda path: {"arch": ["aarch64", "x86_64"]})
     args = cli.parse_args(["t.bst", "x", "--all-options", "--options-file", "o.yml"])
-    assert application._prepare_options(args) is None
     stats = {}
-    sets = list(application._plan_option_sets(args, stats))
+    sets = list(application._plan_option_sets(args, application._choose_options(args), stats))
     assert sets == [{"arch": "x86_64"}, {"arch": "aarch64"}]
     assert stats["option_sets_planned"] == 2
     err = capsys.readouterr().err
@@ -497,16 +493,15 @@ def test_cap_counts_only_what_the_options_file_varies(monkeypatch, capsys):
 
     # Without a file every option still varies, so the same project hits the cap.
     args = cli.parse_args(["t.bst", "x", "--all-options"])
-    assert application._prepare_options(args) is None
-    assert application._plan_option_sets(args, {}) is None
-    assert "wide=256" in capsys.readouterr().err
+    with pytest.raises(application.SetupError, match="wide=256"):
+        application._plan_option_sets(args, application._choose_options(args), {})
 
     # --unlisted-options vary enumerates what the file leaves out, as before.
     argv = ["t.bst", "x", "--all-options", "--options-file", "o.yml", "--unlisted-options", "vary"]
     args = cli.parse_args(argv)
-    assert application._prepare_options(args) is None
-    assert application._plan_option_sets(args, {}) is None
-    assert "(debug=2, arch=2, mode=2, feats=4, wide=256)" in capsys.readouterr().err
+    with pytest.raises(application.SetupError) as exc:
+        application._plan_option_sets(args, application._choose_options(args), {})
+    assert "(debug=2, arch=2, mode=2, feats=4, wide=256)" in str(exc.value)
 
 
 def test_cli_describe_modes_need_no_target():
@@ -519,7 +514,7 @@ def test_cli_describe_modes_need_no_target():
 
 
 @pytest.mark.parametrize("all_options", [False, True])
-def test_prepare_merges_file_and_command_line(monkeypatch, tmp_path, capsys, all_options):
+def test_options_file_and_command_line_merge(monkeypatch, all_options):
     from bst_utilities._source_grep import application
 
     monkeypatch.setattr(adapter, "declared_options", lambda directory: ("p", _declarations(), []))
@@ -527,22 +522,23 @@ def test_prepare_merges_file_and_command_line(monkeypatch, tmp_path, capsys, all
     monkeypatch.setattr(adapter, "load_options_file", lambda path: raw)
     argv = ["t.bst", "--find", "*", "--options-file", "o.yml", "-o", "mode", "x"]
     args = cli.parse_args(argv + (["--all-options"] if all_options else []))
-    assert application._prepare_options(args) is None
+    choice = application._choose_options(args)
     # -o replaces the file's mode list; the empty flags pin needs an override.
-    assert args.pinned_empty == ["feats"]
+    assert choice.pinned_empty == ["feats"]
     if all_options:
-        assert args.restrictions == {"arch": ("aarch64",)}
-        assert args.option == [("debug", "true"), ("mode", "x")]
+        assert choice.restrictions == {"arch": ("aarch64",)}
+        assert choice.pinned == [("debug", "true"), ("mode", "x")]
     else:
-        assert args.restrictions == {}
-        assert args.option == [("debug", "true"), ("mode", "x"), ("arch", "aarch64")]
+        assert choice.restrictions == {}
+        assert choice.pinned == [("debug", "true"), ("mode", "x"), ("arch", "aarch64")]
 
     raw["arch"] = ["aarch64", "x86_64"]
     args = cli.parse_args(["t.bst", "--find", "*", "--options-file", "o.yml"])
-    assert application._prepare_options(args) == 2
-    assert "lists several values for arch, mode; that needs --all-options" in (
-        capsys.readouterr().err
-    )
+    with pytest.raises(
+        application.SetupError,
+        match="lists several values for arch, mode; that needs --all-options",
+    ):
+        application._choose_options(args)
 
 
 TRICKY = ("a,b", "a]b", "a # b", 'q"uote', "back\\slash", "new\nline", "", "null", "x: y", "plain")

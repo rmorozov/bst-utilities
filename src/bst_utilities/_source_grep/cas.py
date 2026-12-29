@@ -7,123 +7,32 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import paths
+from . import adapter
 
 
-def iter_relative_paths(directory):
-    """
-    Iterate relative paths from a BuildStream CAS directory object.
-    """
-    try:
-        lister = getattr(directory, "list_relative_paths", None)
-    except Exception:
-        lister = None
-
-    if lister is not None:
-        it = lister() if callable(lister) else lister
-        for path in it:
-            p = paths.normalize_path(path)
-            if p:
-                from buildstream.storage.directory import FileType
-
-                if directory.stat(p).file_type == FileType.REGULAR_FILE:
-                    yield p
-        return
-
-    try:
-        walker = getattr(directory, "walk", None)
-    except Exception:
-        walker = None
-
-    if callable(walker):
-        for item in walker():
-            if isinstance(item, str):
-                p = paths.normalize_path(item)
-                if p:
-                    yield p
-                continue
-
-            if isinstance(item, (list, tuple)):
-                if len(item) == 3:
-                    root, dirs, files = item
-
-                    for name in dirs:
-                        p = paths.normalize_path(os.path.join(root, name))
-                        if p:
-                            yield p
-
-                    for name in files:
-                        p = paths.normalize_path(os.path.join(root, name))
-                        if p:
-                            yield p
-
-                    continue
-
-                if item:
-                    p = paths.normalize_path(item[0])
-                    if p:
-                        yield p
-
-        return
-
-    raise RuntimeError("BuildStream CAS directory does not expose list_relative_paths() or walk()")
-
-
-def iter_cas_files(cas_dir: str, digest):
-    """
-    Yield regular-file paths of a CAS tree by reading Directory protos directly.
-
-    Same order as CasBasedDirectory.list_relative_paths() filtered to regular
-    files (sorted files, then sorted subdirectories, depth first), but without
-    BuildStream caching every visited subdirectory as a Python object or
-    resolving each path from the root again. Memory is bounded by tree depth.
-    """
-    from buildstream._protos.build.bazel.remote.execution.v2 import remote_execution_pb2
-
-    def read(dir_digest):
-        h = dir_digest.hash
-        message = remote_execution_pb2.Directory()
-        with open(os.path.join(cas_dir, "objects", h[:2], h[2:]), "rb") as f:
-            message.ParseFromString(f.read())
-        return message
-
-    # Each frame: (prefix, iterator over sorted subdirectory nodes).
-    def frame(prefix, message):
-        for name in sorted(node.name for node in message.files):
-            yield f"{prefix}{name}"
-        for node in sorted(message.directories, key=lambda n: n.name):
-            yield from frame(f"{prefix}{node.name}/", read(node.digest))
-
-    yield from frame("", read(digest))
-
-
-def read_directory(cas_dir: str, dir_hash: str):
-    from buildstream._protos.build.bazel.remote.execution.v2 import remote_execution_pb2
-
-    message = remote_execution_pb2.Directory()
-    with open(os.path.join(cas_dir, "objects", dir_hash[:2], dir_hash[2:]), "rb") as f:
-        message.ParseFromString(f.read())
-    return message
-
-
-def iter_cas_file_digests(cas_dir: str, digest):
-    """
-    Yield (path, blob hash, size) for every regular file of a CAS tree.
-
-    Same order as iter_cas_files() (sorted files, then sorted subdirectories,
-    depth first); symlinks are not files. Memory is bounded by tree depth
-    times directory width.
-    """
+def directory_reader(cas_dir: str):
+    """A function that reads the Directory record of a hash."""
     objects = os.path.join(cas_dir, "objects")
-    from buildstream._protos.build.bazel.remote.execution.v2 import remote_execution_pb2
-
-    Directory = remote_execution_pb2.Directory
+    Directory = adapter.directory_message()
 
     def read(h):
         message = Directory()
         with open(f"{objects}/{h[:2]}/{h[2:]}", "rb") as f:
             message.ParseFromString(f.read())
         return message
+
+    return read
+
+
+def iter_cas_file_digests(cas_dir: str, digest):
+    """
+    Yield (path, blob hash, size) for every regular file of a CAS tree.
+
+    Reads Directory records directly, in the order of BuildStream's own
+    listing (sorted files, then sorted subdirectories, depth first); symlinks
+    are not files. Memory is bounded by tree depth times directory width.
+    """
+    read = directory_reader(cas_dir)
 
     def listing(prefix, message):
         files = sorted((n.name, n.digest.hash, n.digest.size_bytes) for n in message.files)
@@ -142,6 +51,65 @@ def iter_cas_file_digests(cas_dir: str, digest):
         stack.extend(dirs)
 
 
+def iter_cas_files(cas_dir: str, digest):
+    """Yield the regular-file paths of a CAS tree, in the same order."""
+    return (path for path, _, _ in iter_cas_file_digests(cas_dir, digest))
+
+
+class CasTreeReader:
+    """Read single files and directory states of a tree from CAS Directory records."""
+
+    def __init__(self, cas_dir, digest):
+        self.cas_dir = cas_dir
+        self.read_directory = directory_reader(cas_dir)
+        self.digest = digest
+        self.dirs = {}
+
+    def _directory(self, rel):
+        if rel in self.dirs:
+            return self.dirs[rel]
+        if not rel:
+            message = self.read_directory(self.digest.hash)
+        else:
+            parent_rel, _, name = rel.rpartition("/")
+            parent = self._directory(parent_rel)
+            message = None
+            if parent is not None:
+                for node in parent.directories:
+                    if node.name == name:
+                        message = self.read_directory(node.digest.hash)
+                        break
+        self.dirs[rel] = message
+        return message
+
+    def read_file(self, rel):
+        parent_rel, _, name = rel.rpartition("/")
+        parent = self._directory(parent_rel)
+        if parent is None:
+            return None
+        for node in parent.files:
+            if node.name == name:
+                h = node.digest.hash
+                path = f"{self.cas_dir}/objects/{h[:2]}/{h[2:]}"
+                try:
+                    with open(path, "rb") as f:
+                        return f.read()
+                except FileNotFoundError:
+                    # casd does not store the empty blob.
+                    if node.digest.size_bytes == 0:
+                        return b""
+                    raise
+        return None
+
+    def dir_state(self, rel):
+        message = self._directory(rel)
+        if message is None:
+            return "missing"
+        if not (message.files or message.directories or message.symlinks):
+            return "empty"
+        return "present"
+
+
 def iter_path_cache_file(cache_file: Path):
     with open(cache_file, "r", encoding="utf-8") as f:
         for line in f:
@@ -149,13 +117,6 @@ def iter_path_cache_file(cache_file: Path):
             if not isinstance(path, str):
                 raise ValueError("invalid path-index record")
             yield path
-
-
-def tree_paths(tree, cas_dir):
-    digest = tree.get("digest_obj")
-    if cas_dir and getattr(digest, "hash", None):
-        return iter_cas_files(cas_dir, digest)
-    return iter_relative_paths(tree["directory"])
 
 
 def iter_directory_and_cache(paths, cache_file: Path):
@@ -190,12 +151,11 @@ def iter_checked_paths(iterator, tree, ledger):
             except StopIteration:
                 return
             except Exception as exc:
-                digest = tree.get("digest") or "unknown"
                 ledger.fail(
                     "traversal_errors",
-                    f"ERROR: CAS traversal failed for tree {digest}: {exc}",
+                    f"ERROR: CAS traversal failed for tree {tree.digest}: {exc}",
                     exc,
-                    entries=tree.get("elements", ()),
+                    entries=tree.elements,
                 )
                 return
             yield path

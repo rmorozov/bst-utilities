@@ -10,7 +10,7 @@ first. No checkout per element is needed.
 Requires Python 3.10+ and BuildStream >=2.8,<3 in the same environment. The tool
 uses private BuildStream APIs. CI exercises 2.8.0 and the latest available 2.x;
 future releases are not guaranteed compatible merely by satisfying the version
-range. On Linux, both modes require `bubblewrap` (`bwrap`) and `buildbox-casd`
+range. If an interface it needs is gone, it stops with exit status 2 and names it. On Linux, both modes require `bubblewrap` (`bwrap`) and `buildbox-casd`
 (the daemon is normally bundled with the BuildStream wheel). Content search
 requires `rg`. The FUSE backend (`--backend fuse`, or content globs only rg can
 evaluate, see below) additionally requires `buildbox-fuse`, a usable `/dev/fuse`,
@@ -129,7 +129,7 @@ lists the effective toplevel option values of every option set it occurred in:
 | `subproject` | A junction's subproject could not be loaded (`--include-subprojects`) |
 | `submodule` | A submodule in `.gitmodules` was not staged; `reason` is `submodule-empty` or `submodule-missing` (see [submodules](#git-submodules)) |
 | `fetch` | Its sources could not be fetched (`--fetch-sources`) |
-| `cache` | Sources are not fully cached or their refs are unresolved; `reason` is `uncached`, `unresolved`, `missing-blobs` or `no-digest`. Not repeated for an element whose `fetch` failed |
+| `cache` | Sources are not fully cached or their refs are unresolved; `reason` is `uncached`, `unresolved` or `missing-blobs`. Not repeated for an element whose `fetch` failed |
 | `search` | A cached tree could not be read or searched; `element` is null when one rg run covered several trees |
 | `option-set` | The whole option set failed to load or was declared unsupported; `element` is null |
 
@@ -366,7 +366,7 @@ Retained mounts are not reused by later searches. Failed mount attempts may leav
 empty directories/logs for diagnosis. Unmount failures report the retained path.
 
 `--cas-dir`, `--mount-dir`, `--buildbox-fuse` and `--digest-function` allow
-explicit backend configuration. The tool discovers bundled FUSE executables
+explicit backend configuration. A `--cas-dir` without a CAS is an error. The tool discovers bundled FUSE executables
 and supports `BUILDBOX_FUSE` as an environment override. Cleanup attempts every owned mount and reaps its process even when an unmount
 or directory removal fails. Search processes spool
 stderr to a temporary file while stdout is streamed; diagnostics are bounded

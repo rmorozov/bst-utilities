@@ -6,7 +6,7 @@
     "title": "Isolate the supported BuildStream compatibility boundary",
     "area": "maintainability",
     "priority": "P1",
-    "status": "ready",
+    "status": "done",
     "effort": "M",
     "problem": "A large CLI module mixes private API access, binary discovery, matching, origins and process cleanup; broad introspection hides unsupported shapes.",
     "proposal": "First extract a narrow BuildStream adapter and typed element/tree records, then backend/output boundaries only where tests justify them. Keep the CLI stable and helpers tool-local until another tool needs them.",
@@ -17,7 +17,8 @@
     ],
     "depends_on": [],
     "evidence": [
-      "BSG-025 extracts tool-local API/cache/backend modules without changing compatibility behavior. Typed records and stricter unsupported-shape diagnostics remain open in BSG-011."
+      "BSG-025 extracts tool-local API/cache/backend modules without changing compatibility behavior. Typed records and stricter unsupported-shape diagnostics remain open in BSG-011.",
+      "Branch claude/project-thread-fa7or0: adapter.py holds every private call and names missing interfaces; test_missing_buildstream_interfaces_are_named_before_loading and test_unknown_element_shape_is_not_reported_as_uncached."
     ]
   }
 }

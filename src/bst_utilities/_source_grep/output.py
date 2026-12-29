@@ -53,7 +53,7 @@ class ResultEmitter:
         self.stats = stats
         self.dedup = RecordDeduplicator(args.strip_junctions)
 
-    def _attribution(self, element_info):
+    def _attribution(self, entry):
         """
         Option sets as part of a JSON record's identity.
 
@@ -61,21 +61,21 @@ class ResultEmitter:
         reached them, so JSON records with different sets stay separate. Text
         output does not show them and keeps collapsing on display/path/line.
         """
-        option_sets = element_info.get("option_sets")
+        option_sets = entry.option_sets
         if option_sets is None or not self.args.json:
             return None
         return tuple(tuple(option_set.items()) for option_set in option_sets)
 
-    def emit_file(self, element_info, rel_path, origin=None):
-        display = element_info["recipe"] if self.args.strip_junctions else element_info["label"]
+    def emit_file(self, entry, rel_path, origin=None):
+        display = entry.recipe if self.args.strip_junctions else entry.label
 
-        if self.dedup.duplicate("file", display, rel_path, None, self._attribution(element_info)):
+        if self.dedup.duplicate("file", display, rel_path, None, self._attribution(entry)):
             return
 
         if self.args.json:
             record = {
                 "type": "file",
-                "element": element_info["label"],
+                "element": entry.label,
                 "recipe": display,
                 "path": rel_path,
             }
@@ -83,8 +83,8 @@ class ResultEmitter:
             if self.args.origin and origin is not None:
                 record["origin"] = origin
 
-            if "option_sets" in element_info:
-                record["option_sets"] = element_info["option_sets"]
+            if entry.option_sets is not None:
+                record["option_sets"] = entry.option_sets
 
             self.out.emit_json(record)
         else:
@@ -96,20 +96,20 @@ class ResultEmitter:
 
         self.stats["results"] += 1
 
-    def emit_match(self, element_info, rel_path, line_number, text, origin=None):
-        display = element_info["recipe"] if self.args.strip_junctions else element_info["label"]
+    def emit_match(self, entry, rel_path, line_number, text, origin=None):
+        display = entry.recipe if self.args.strip_junctions else entry.label
 
         # Distinct trees can share a stripped recipe name and path but
         # differ in content, so the line text is part of the identity.
         position = (line_number, hash(text))
-        attribution = self._attribution(element_info)
+        attribution = self._attribution(entry)
         if self.dedup.duplicate("match", display, rel_path, position, attribution):
             return
 
         if self.args.json:
             record = {
                 "type": "match",
-                "element": element_info["label"],
+                "element": entry.label,
                 "recipe": display,
                 "path": rel_path,
                 "line": line_number,
@@ -119,8 +119,8 @@ class ResultEmitter:
             if self.args.origin and origin is not None:
                 record["origin"] = origin
 
-            if "option_sets" in element_info:
-                record["option_sets"] = element_info["option_sets"]
+            if entry.option_sets is not None:
+                record["option_sets"] = entry.option_sets
 
             self.out.emit_json(record)
         else:
