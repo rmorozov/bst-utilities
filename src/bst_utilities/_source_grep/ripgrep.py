@@ -9,6 +9,14 @@ from contextlib import closing
 from . import matching, processes
 
 
+# rg reads a file in chunks and drops a chunk that holds a NUL byte, matches
+# before the byte included. Chunks start at this size but grow for good once a
+# thread meets a longer line, so whether a larger file counts as binary depends
+# on what its thread read earlier, and differs between runs (BSG-047). With
+# --mmap, rg checks exactly this much of the file, and then only matched lines.
+RG_CHUNK = 64 * 1024
+
+
 def rg_json_text(value):
     if "text" in value:
         return value["text"]
@@ -37,8 +45,7 @@ def rg_command(args):
             cmd.append("--ignore-case")
         if args.fixed_string:
             cmd.append("--fixed-strings")
-        if args.binary_files == "text":
-            cmd.append("--text")
+        cmd.append("--text" if args.binary_files == "text" else "--mmap")
         cmd.extend(["--", args.pattern, "."])
     return cmd, files, matcher
 

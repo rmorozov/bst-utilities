@@ -1,12 +1,14 @@
 """Submodule discovery, attribution and the content-glob subset searched from blobs."""
 
 import argparse
+import hashlib
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
-from bst_utilities._source_grep import broken, matching, origins, submodules
+from bst_utilities._source_grep import broken, cli, matching, origins, submodules
 from bst_utilities._source_grep.ledger import RunLedger
 from bst_utilities._source_grep.records import Digest, ElementEntry, Tree
 
@@ -304,6 +306,49 @@ def test_blob_matches_stream_through_the_spool_one_record_at_a_time(monkeypatch)
         hits.close()
 
 
+@pytest.mark.parametrize("backend", ["blobs", "fuse"])
+def test_late_nul_bytes_do_not_depend_on_what_rg_read_before(tmp_path, backend):
+    """
+    rg's buffer grows with the longest line its thread met, and a chunk with a
+    NUL byte is dropped whole, so such files used to come and go between runs.
+    """
+    from bst_utilities._source_grep import ripgrep, search_blobs
+
+    if shutil.which("rg") is None:
+        pytest.skip("ripgrep is required")
+    info = b"needle early\n" + b"filler\n" * 10000 + b"\0\x08[index\0\n" + b"needle late\n"
+    small = b"needle\n" + b"filler\n" * 1000 + b"\0\n"
+    hashes = {"large": set(), "small": set()}
+    for i in range(8):
+        for kind, data in (
+            ("long line", b"x" * 1_000_000 + b"%d\n" % i),
+            ("large", info + b"%d\n" % i),
+            ("small", small + b"%d\n" % i),
+        ):
+            h = f"{i:02d}" + hashlib.sha256(data).hexdigest()[2:]
+            (tmp_path / "objects" / h[:2]).mkdir(parents=True, exist_ok=True)
+            (tmp_path / "objects" / h[:2] / h[2:]).write_bytes(data)
+            hashes.setdefault(kind, set()).add((h, len(data)))
+
+    args = cli.parse_args(["x.bst", "needle", "--jobs", "1"])
+    if backend == "fuse":
+        found = [(path, line) for _, path, line, _ in ripgrep.iter_mounted_matches(args, tmp_path)]
+        expected = {f"objects/{h[:2]}/{h[2:]}" for h, _ in hashes["large"]}
+    else:
+        found = []
+        emitter = SimpleNamespace(
+            out=SimpleNamespace(flush=lambda: None),
+            emit_match=lambda entry, path, line, text, origin: found.append((path, line)),
+        )
+        listing = [(h, h, size) for group in hashes.values() for h, size in group]
+        tree = Tree(Digest("t", 1), {"x.bst": ElementEntry("x.bst", "x.bst")})
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(search_blobs.cas, "iter_cas_file_digests", lambda *_: iter(listing))
+            search_blobs.search_blobs({tree.digest: tree}, args, RunLedger(), tmp_path, emitter)
+        expected = {h for h, _ in hashes["large"]}
+    assert sorted(found) == sorted((path, line) for path in expected for line in (1, 10003))
+
+
 def test_every_started_group_is_stopped_when_emission_fails(tmp_path, monkeypatch):
     """A closed output while one group is emitted must also stop the next group's rg."""
     import types
@@ -339,7 +384,7 @@ def test_every_started_group_is_stopped_when_emission_fails(tmp_path, monkeypatc
     monkeypatch.setattr(
         search_blobs,
         "tree_entries",
-        lambda tree, cas_dir, matcher, stats: blobs[tree.digest.hash],
+        lambda tree, *_: blobs[tree.digest.hash],
     )
 
     def finish(self, hits):

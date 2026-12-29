@@ -6,7 +6,7 @@
     "title": "Explain the -l count difference between CAS and FUSE on freedesktop-sdk",
     "area": "correctness",
     "priority": "P2",
-    "status": "ready",
+    "status": "done",
     "effort": "S",
     "problem": "On freedesktop-sdk sdk.bst, -l -F Copyright returned 741,825 files from CAS blobs in December 2026 and 741,814 through FUSE in October 2026. Filename and matching-line counts are equal, so a few files are treated differently, or the two runs differ in some other way.",
     "proposal": "Run both backends on the same fetched project, compare the sorted file lists, and trace each differing file to its cause. Decide which result is right and add a regression fixture.",
@@ -19,7 +19,9 @@
     ],
     "evidence": [
       "CAS: https://github.com/rmorozov/bst-utilities/actions/runs/51978913842. FUSE: https://github.com/rmorozov/bst-utilities/actions/runs/37357218999.",
-      "Not reproduced locally: both backends list the same 2,306 of 11,156 real files (430 MiB, binaries included) and the same files of a fixture with the first NUL at 20 different offsets."
+      "Not reproduced locally: both backends list the same 2,306 of 11,156 real files (430 MiB, binaries included) and the same files of a fixture with the first NUL at 20 different offsets.",
+      "Same cache, https://github.com/rmorozov/bst-utilities/actions/runs/52501847702: 741,827 files from CAS and 741,834 through FUSE. The 7 differing files are GNU .info manuals of 137 KB to 1.2 MB that match early and have their first NUL byte after 100 KB. Neither backend was wrong: rg drops a whole read chunk that contains a NUL, and its chunks grow with the longest line the thread met before, so one rg alone gives different answers in a different order.",
+      "Branch claude/project-thread-fa7or0: files over 64 KB are searched with rg --mmap, whose binary check is fixed; test_late_nul_bytes_do_not_depend_on_what_rg_read_before fails without it for both backends."
     ]
   }
 }

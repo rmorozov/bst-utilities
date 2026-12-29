@@ -1078,7 +1078,8 @@ def test_blob_search_matches_fuse_and_searches_shared_blobs_once(review_project)
     assert len(result.stdout.splitlines()) == 4
     assert re.search(r"searched files:\s+10\b", result.stderr), result.stderr
     assert re.search(r"searched blobs:\s+5\b", result.stderr), result.stderr
-    assert re.search(r"rg processes:\s+1\b", result.stderr), result.stderr
+    # One rg for the small blobs and one for early.bin, which exceeds a read.
+    assert re.search(r"rg processes:\s+2\b", result.stderr), result.stderr
     # Malformed classes reach rg itself, which rejects them, as before.
     for flag, glob in (("--glob", "[abc"), ("--exclude", "[z-a]")):
         result = p.search("versions.bst", "needle", flag, glob, "--mount-dir", str(mounts))

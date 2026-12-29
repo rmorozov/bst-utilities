@@ -274,7 +274,16 @@ reaps every rg still running. Empty files are not searched (they cannot match).
 rg skips binary files it finds while walking a directory but searches binary
 files named on its command line, so blobs are given to it as a directory of
 symlinks it walks with `--follow` (in `/dev/shm` when writable): binary files,
-`--binary-files` and `-i/-F/-l/-n` behave as with FUSE. Output is grouped per tree
+`--binary-files` and `-i/-F/-l/-n` behave as with FUSE.
+
+A file is binary, and skipped, when its first 64 KB contain a NUL byte. In a larger
+file with a NUL byte further on, such as GNU `.info` manuals, matches are reported
+up to the first matching line that itself contains one. rg alone does not decide
+this the same way on every run: it reads in chunks whose size depends on the files
+the same thread read before. The tool therefore gives files over 64 KB to a second
+rg with `--mmap`, whose rule is fixed; the FUSE backend uses `--mmap` for all files.
+
+Output is grouped per tree
 in tree order, files in CAS order (sorted files, then subdirectories); FUSE emits
 a tree's files in rg's walk order. Output of each group appears once its rg run
 finishes, not line by line.
