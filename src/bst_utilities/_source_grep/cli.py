@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 
 from . import matching
 from .option_space import DEFAULT_MAX_OPTION_SETS
@@ -12,8 +13,8 @@ from .option_space import DEFAULT_MAX_OPTION_SETS
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Search BuildStream source caches using CAS-direct traversal for "
-            "--find and buildbox-fuse + ripgrep for content searches."
+            "Search file names (--find) or contents in cached BuildStream sources, "
+            "reading BuildStream's local CAS directly."
         )
     )
 
@@ -252,11 +253,8 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "fuse", "cas"),
         default="auto",
         help=(
-            "search backend: "
-            "auto = CAS-direct, except FUSE+rg for content globs rg alone can "
-            "evaluate (braces, escapes, ** inside a component, negated --glob); "
-            "fuse = always use buildbox-fuse + ripgrep; "
-            "cas = always CAS-direct"
+            "auto and cas read the local CAS directly; fuse mounts the sources "
+            "with buildbox-fuse and is deprecated"
         ),
     )
 
@@ -270,13 +268,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--mount-dir",
         default=os.path.expanduser("~/.cache/bst-source-grep/mounts"),
         metavar="DIR",
-        help="directory where buildbox-fuse mounts are created",
+        help="deprecated: directory where buildbox-fuse mounts are created",
     )
     parser.add_argument(
         "--digest-function",
         default="SHA256",
         choices=("SHA256", "SHA384", "SHA512", "SHA1", "MD5"),
-        help="digest function used by buildbox-fuse (default: SHA256)",
+        help="deprecated: digest function used by buildbox-fuse (default: SHA256)",
     )
     parser.add_argument(
         "-j",
@@ -293,18 +291,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--keep-mounts",
         action="store_true",
-        help="do not unmount buildbox-fuse mounts created by this run on exit",
+        help="deprecated: do not unmount buildbox-fuse mounts created by this run on exit",
     )
     parser.add_argument(
         "--force-unmount",
         action="store_true",
-        help=("unmount this run's mount points on exit; overrides --keep-mounts"),
+        help="deprecated: unmount this run's mount points on exit; overrides --keep-mounts",
     )
     parser.add_argument(
         "--buildbox-fuse",
         default=None,
         metavar="PATH",
-        help="path to buildbox-fuse executable",
+        help="deprecated: path to buildbox-fuse executable",
     )
 
     parser.add_argument(
@@ -391,11 +389,10 @@ def parse_args(argv=None):
         problem = matching.find_glob_problem(args)
         if problem is not None:
             parser.error(problem)
-    elif args.backend == "cas" and not matching.blob_search_supported(args):
-        parser.error(
-            "--backend=cas cannot evaluate one of the content globs exactly like ripgrep; "
-            "use --backend fuse or auto"
-        )
+    elif args.backend != "fuse":
+        problem = matching.content_glob_problem(args)
+        if problem is not None:
+            parser.error(problem)
 
     if args.max_option_sets < 1:
         parser.error("--max-option-sets must be at least 1")
@@ -405,7 +402,21 @@ def parse_args(argv=None):
     elif args.jobs < 1:
         parser.error("--jobs must be at least 1")
 
+    deprecated = ["--backend fuse"] if args.backend == "fuse" else []
+    deprecated += [
+        "--" + name.replace("_", "-")
+        for name in FUSE_OPTIONS
+        if getattr(args, name) != parser.get_default(name)
+    ]
+    if deprecated:
+        print(
+            f"WARNING: {', '.join(deprecated)}: searching through FUSE mounts is deprecated "
+            "and will be removed in the next release",
+            file=sys.stderr,
+        )
+
     return args.freeze()
 
 
+FUSE_OPTIONS = ("mount_dir", "digest_function", "keep_mounts", "force_unmount", "buildbox_fuse")
 DEFAULT_JOBS = 4

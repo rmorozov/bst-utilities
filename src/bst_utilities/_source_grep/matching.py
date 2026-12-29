@@ -192,7 +192,7 @@ def make_content_filter(args):
     """
     The --glob/--exclude rules rg applies to content search, as a path filter.
 
-    Equal to rg's own evaluation for globs that blob_search_supported()
+    Equal to rg's own evaluation for globs that content_glob_problem()
     accepts; `.git` entries are excluded like the FUSE backend's `!**/.git/**`.
     """
     include_globs, exclude_globs = split_globs(args)
@@ -250,7 +250,7 @@ def glob_problem(pattern, *, exclude=False):
     Why this module cannot evaluate a glob (without its `!`), or None.
 
     What passes is evaluated like rg, except that a negated class never matches
-    `/` here (see blob_search_supported()): `*`, `?`, `**` as a whole path
+    `/` here (see content_glob_problem()): `*`, `?`, `**` as a whole path
     component, plain character classes, `{a,b}`, a leading `/`, and in
     excludes a trailing `/` for directories only.
     """
@@ -289,25 +289,34 @@ def find_glob_problem(args):
 _INNER_NEGATED_CLASS = re.compile(r"[^/]\[[!^]")
 
 
-def blob_search_supported(args):
+def content_glob_problem(args):
     """
-    Whether every content glob is one this module evaluates exactly like rg;
-    others need rg's own matcher (FUSE). rg lets the last matching glob win, so
-    a negated --glob equals an exclude only after every plain one; it does not
-    read a leading `./` as the tree root; and it lets a negated class match `/`,
-    which only cannot happen at the start of a component.
+    The first content-search glob that this module does not evaluate exactly
+    like rg, as a message, or None.
+
+    Beyond glob_problem(): rg lets the last matching glob win, so a negated
+    --glob equals an exclude only after every plain one; it does not read a
+    leading `./` as the tree root; and it lets a negated class match `/`, which
+    only cannot happen at the start of a component.
     """
     negated = [g.startswith("!") for g in args.glob]
     if negated != sorted(negated):
-        return False
-    includes, excludes = split_globs(args)
-    return not any(
-        g.startswith("./")
-        or glob_problem(g, exclude=exclude) is not None
-        or any(_INNER_NEGATED_CLASS.search(p) for p in expand_braces(g))
-        for globs, exclude in ((includes, False), (excludes, True))
-        for g in globs
-    )
+        plain = args.glob[len(negated) - 1 - negated[::-1].index(False)]
+        return f"--glob {plain!r}: put it before every negated --glob, or use --exclude for those"
+    checks = [("--glob", g, g.removeprefix("!"), g.startswith("!")) for g in args.glob]
+    checks += [("--exclude", g, g.removeprefix("!"), True) for g in args.exclude]
+    for option, given, pattern, exclude in checks:
+        problem = glob_problem(pattern, exclude=exclude)
+        if problem is None and pattern.startswith("./"):
+            problem = "a leading ./ matches nothing; start with / for the top of the tree"
+        if problem is None and any(_INNER_NEGATED_CLASS.search(p) for p in expand_braces(pattern)):
+            problem = (
+                "a negated class is only supported at the start of a path component; "
+                "match more widely and use --exclude"
+            )
+        if problem is not None:
+            return f"{option} {given!r}: {problem}"
+    return None
 
 
 # `*`, `?`, `[`, `{` and `}` are literal inside a class, the way to quote them.
@@ -320,7 +329,7 @@ def _plain_classes(pattern):
     an optional `!`/`^`, then plain characters or ascending ranges of letters,
     digits, `_` and `.`. rg rejects an unclosed class or a descending range, which
     this matcher would read literally, and treats `]`, `-`, `/` and POSIX
-    classes in its own way; those go to rg itself (FUSE), which reports them.
+    classes in its own way; those are refused.
     """
     i = 0
     while True:

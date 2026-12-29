@@ -309,7 +309,6 @@ def main() -> int:
         base_cmd = [sys.executable, "-m", "bst_utilities.source_grep"]
         if config:
             base_cmd += ["--config", str(config)]
-        base_cmd += ["--mount-dir", str(workdir / "mounts")]
         os.environ["PYTHONPATH"] = os.pathsep.join(
             [str(src)] + [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
         )
@@ -328,6 +327,8 @@ def main() -> int:
                 run_once(base_cmd, [target, *extra, "--path-cache-dir", str(index_dir)], project)
             for _ in range(args.repeats):
                 cmd = [target, *extra]
+                if "fuse" in extra:
+                    cmd += ["--mount-dir", str(workdir / "mounts")]
                 if index == "none":
                     cmd.append("--no-path-cache")
                 else:

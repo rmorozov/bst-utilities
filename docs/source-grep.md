@@ -12,8 +12,7 @@ uses private BuildStream APIs. CI exercises 2.8.0 and the latest available 2.x;
 future releases are not guaranteed compatible merely by satisfying the version
 range. If an interface it needs is gone, it stops with exit status 2 and names it. On Linux, both modes require `bubblewrap` (`bwrap`) and `buildbox-casd`
 (the daemon is normally bundled with the BuildStream wheel). Content search
-requires `rg`. The FUSE backend (`--backend fuse`, or content globs only rg can
-evaluate, see below) additionally requires `buildbox-fuse`, a usable `/dev/fuse`,
+requires `rg`. The deprecated FUSE backend (`--backend fuse`) additionally requires `buildbox-fuse`, a usable `/dev/fuse`,
 and `fusermount3`/`fusermount`. BuildStream's CAS daemon still runs in CAS-direct
 mode; “CAS-direct” means no FUSE mount, not no daemon.
 
@@ -59,7 +58,7 @@ reported, so a few bad recipes cost a few extra passes, not one per recipe.
 | `-r / --include-subprojects` | With `--all-elements`, also search every element of every junctioned subproject (see above). |
 | `--report-broken FILE` | Also write every failed element, subproject, fetch or option set as JSON Lines to FILE (see below). |
 | `--deps none/build/run/all` | BuildStream selection semantics; default all. Build selection excludes the target. |
-| `--backend auto/cas/fuse` | Auto searches CAS directly (filenames and content), and uses FUSE + rg only for content globs CAS cannot evaluate exactly (see [content search](#content-search-from-cas-blobs)); CAS refuses those globs; FUSE always mounts. |
+| `--backend auto/cas/fuse` | Auto and CAS read the local CAS directly, for filenames and content. FUSE mounts the sources and is deprecated: see [FUSE mounts](#fuse-mounts-deprecated). |
 | `-C / --directory DIR`, `-o / --option KEY VALUE` | Select the project directory and project options used when fetching/building; repeat options, last value wins. |
 | `--all-options`, `--max-option-sets N` | Search the union of sources reached under every combination of the toplevel project's options (see below); `-o` pins an option. Refuses more than N sets (default 64). |
 | `--list-options`, `--options-template` | Print the toplevel project's options (type, default, values, how a search uses them) or an `--options-file` template, then exit. No target is needed. |
@@ -84,19 +83,18 @@ brace alternatives such as `*.{c,h}`. A pattern with no slash matches the basena
 at any depth; slash patterns match the entire relative path, and a leading `/`
 anchors a name at the source root. `--glob '!x'` is an exclude, and an exclude
 ending in `/` matches directories only. Write `[*]` or `[{]` for a literal special
-character. In filename search, any glob outside this subset (backslash escapes,
-nested or empty braces, malformed classes, `a**/x`) is refused with exit status 2
-instead of being read as something else. Quote globs in the shell. Filename search only emits regular
+character. Any glob outside this subset (backslash escapes, nested or empty braces,
+malformed classes, `a**/x`) is refused with exit status 2 and a hint, instead of
+being read as something else; content search refuses a few more (see
+[content search](#content-search-from-cas-blobs)). Quote globs in the shell. Filename search only emits regular
 files, including hidden files, excluding `.git` entries and symlinks. Content
-filters follow ripgrep's glob rules (see [content search](#content-search-from-cas-blobs)). `-F`, `-n`, `-l` and `--binary-files` affect content search.
+filters give the results of ripgrep's own globs. `-F`, `-n`, `-l` and `--binary-files` affect content search.
 
 Text output is `element:path:text` (with `-n`, `element:path:line:text`) or
 `element:path` for file results. Origins add the source id before the path.
 Use JSON output when names contain newlines or colons. Non-UTF-8 names/content
 are escaped in JSON when supplied by rg; plain text can replace invalid bytes.
-Content globs are evaluated relative to each source-tree root. Each distinct
-mounted tree gets one rg process so the requested root remains correct and
-ripgrep can prune excluded paths. Normal searches retain no output deduplication
+Content globs are evaluated relative to each source-tree root. Normal searches retain no output deduplication
 set; `--strip-junctions` retains compact path/line/text keys because display names
 can collide; identical lines collapse, different lines at the same position do not. Source attribution is a heuristic, not proof of which overlapping source wrote
 a file.
@@ -289,14 +287,13 @@ a tree's files in rg's walk order. Output of each group appears once its rg run
 finishes, not line by line.
 
 The filters are evaluated by this tool for the glob subset described above, with
-results equal to rg's (tests compare both on generated globs). A few forms need rg's
-own matcher: backslash escapes, `**` inside a component (`a**/*.c`), nested or
+results equal to rg's (tests compare both on generated globs). Where that cannot be
+promised, the search is refused before loading, with a hint: backslash escapes, `**` inside a component (`a**/*.c`), nested or
 empty braces, a class with characters other than letters, digits, spaces and
 `_.*?{}[+@=%#~`, malformed classes such as `[abc` that rg rejects, a negated class
 after other characters (`a[!b]`, which rg lets match `/`), a leading `./`, a
 trailing `/` in `--glob`, or a plain `--glob` after a negated one, where rg's last
-match wins. `auto` uses FUSE for them and `--backend cas` refuses them.
-`--backend fuse` restores the previous behavior for any search.
+match wins. Until it is removed, `--backend fuse` still passes them to rg.
 
 ## Incomplete caches
 
@@ -345,7 +342,7 @@ every staged submodule, to find two things:
 `url` and `ref` of buildstream-plugins `git` sources are read from the plugin's
 mirror, so they are no longer null.
 
-## Cache and mounts
+## Cache
 
 The path index defaults to `~/.cache/bst-source-grep/path-index`. It stores one
 JSON string per line, keyed by tree digest and format version. Concurrent writers
@@ -356,7 +353,17 @@ on a cache hit. Corrupt indexes produce an error; rebuild with
 `--rebuild-path-cache` or bypass with `--no-path-cache`. Old `.paths` files from
 the attached prototype are ignored and can be removed manually.
 
-FUSE mounts (only `--backend fuse` and globs that need it) default to `~/.cache/bst-source-grep/mounts`. Each run creates its own
+`--cas-dir` names a local CAS other than BuildStream's; one without a CAS is an
+error.
+
+## FUSE mounts (deprecated)
+
+`--backend fuse`, `--mount-dir`, `--digest-function`, `--keep-mounts`,
+`--force-unmount` and `--buildbox-fuse` print a warning and will be removed in the
+next release, without a replacement: searches read the same files from CAS, faster
+and without mounting. The other sections describe the default backend.
+
+Mounts default to `~/.cache/bst-source-grep/mounts`. Each run creates its own
 mount directory, so another search cannot unmount it while it is being read.
 Each unique source tree is mounted, searched with one rg, then unmounted: the
 buildbox-fuse process is reaped and mount/log paths removed. Up to `--jobs` trees
@@ -374,8 +381,8 @@ until exit); `--force-unmount` overrides that flag.
 Retained mounts are not reused by later searches. Failed mount attempts may leave
 empty directories/logs for diagnosis. Unmount failures report the retained path.
 
-`--cas-dir`, `--mount-dir`, `--buildbox-fuse` and `--digest-function` allow
-explicit backend configuration. A `--cas-dir` without a CAS is an error. The tool discovers bundled FUSE executables
+`--mount-dir`, `--buildbox-fuse` and `--digest-function` allow explicit
+configuration. The tool discovers bundled FUSE executables
 and supports `BUILDBOX_FUSE` as an environment override. Cleanup attempts every owned mount and reaps its process even when an unmount
 or directory removal fails. Search processes spool
 stderr to a temporary file while stdout is streamed; diagnostics are bounded
