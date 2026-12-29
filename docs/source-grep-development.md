@@ -17,14 +17,14 @@ framework for other tools.
 | `catalogue.py` | Group selected elements into unique source trees and preserve their labels/mappings |
 | `cas.py` | Traverse CAS directories and read/write complete atomic path indexes |
 | `matching.py`, `paths.py` | Filename glob/filter rules and path/name normalization |
-| `discovery.py` | Locate bundled or explicitly configured buildbox-fuse executables |
-| `mounts.py` | Own mount readiness, release and cleanup; never reuse another run's mounts |
+| `discovery.py` (deprecated, FUSE) | Locate bundled or explicitly configured buildbox-fuse executables |
+| `mounts.py` (deprecated, FUSE) | Own mount readiness, release and cleanup; never reuse another run's mounts |
 | `processes.py` | Child-process streaming/spooling, termination escalation, cancellation and ordered worker scheduling |
 | `ripgrep.py` | Construct rg commands and decode file/JSON match records |
 | `search_cas.py` | Run indexed or direct filename searches and preserve partial-result statuses |
 | `search_blobs.py` | Search content from CAS blobs: filter logical paths, search each distinct blob once through a symlink farm, emit per tree |
 | `submodules.py` | Read `.gitmodules` from cached trees, find a path's submodule and report unstaged submodules |
-| `search_fuse.py` | Run serial or ordered pooled mounted searches and retain mounts for origin lookups when needed |
+| `search_fuse.py` (deprecated, FUSE) | Run serial or ordered pooled mounted searches and retain mounts for origin lookups when needed |
 | `origins.py` | Source metadata attribution and optional cached .gitreview enrichment |
 | `output.py` | Format text/JSON records, buffer output and deduplicate stripped junction records |
 | `ledger.py` | Record each failure once: diagnostic, counter, `--report-broken` entry and the exit status; `FAILURES` lists what makes a search incomplete |
@@ -57,6 +57,11 @@ missing. When BuildStream changes, add the new call there; do not probe
 alternative names, which turns a changed interface into "not cached". Source
 plugins are different: each stores its URL and ref its own way, so
 `origins.py` still tries several attribute names for them.
+
+FUSE goes in two steps (BSG-046). It is deprecated now: nothing chooses it unless
+asked, and content results are tested against rg on plain files. After one release,
+remove the modules marked above, `MountedGitreviewCache`, the mounted half of
+`ripgrep.py`, `cli.FUSE_OPTIONS`, the FUSE tests and the CI steps for `/dev/fuse`.
 
 Run the standard commands in AGENTS.md. `tests/test_source_grep_modules.py`
 checks dependency-free module help, output formats and backend order/partial

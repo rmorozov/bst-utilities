@@ -70,7 +70,7 @@ def test_options_may_follow_target_and_pattern(monkeypatch, capsys):
         application.main()
     assert exc.value.code == 2
     err = capsys.readouterr().err
-    assert "cannot evaluate one of the content globs" in err
+    assert "backslash escapes are not supported" in err
     assert "unrecognized arguments" not in err
 
 

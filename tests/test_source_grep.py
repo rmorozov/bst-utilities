@@ -113,6 +113,38 @@ def test_unsupported_filename_globs_are_refused(arguments, capsys):
     assert repr(arguments[-1]) in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "globs,option,advice",
+    [
+        (["--glob", "a\\*.c"], "--glob 'a\\\\*.c'", "[*]"),
+        (["--glob", "!x/**", "--glob", "*.c"], "--glob '*.c'", "before every negated"),
+        (["--exclude", "./a"], "--exclude './a'", "start with /"),
+        (["--glob", "a[!b].c"], "--glob 'a[!b].c'", "--exclude"),
+        (["--glob", "[abc"], "--glob '[abc'", "malformed"),
+    ],
+)
+def test_content_globs_only_rg_reads_are_refused_with_advice(globs, option, advice, capsys):
+    for backend in ("auto", "cas"):
+        with pytest.raises(SystemExit) as exc:
+            cli.parse_args(["x.bst", "p", "--backend", backend, *globs])
+        assert exc.value.code == 2
+        message = capsys.readouterr().err
+        assert f"error: {option}: " in message and advice in message
+    # The deprecated backend passes them to rg until it is removed.
+    assert cli.parse_args(["x.bst", "p", "--backend", "fuse", *globs]).backend == "fuse"
+
+
+def test_fuse_options_are_deprecated(capsys):
+    cli.parse_args(["x.bst", "p", "--backend", "cas"])
+    assert capsys.readouterr().err == ""
+    argv = ["x.bst", "p", "--backend", "fuse", "--mount-dir", "m", "--digest-function", "SHA1"]
+    cli.parse_args([*argv, "--keep-mounts", "--force-unmount", "--buildbox-fuse", "f"])
+    assert capsys.readouterr().err.startswith(
+        "WARNING: --backend fuse, --mount-dir, --digest-function, --keep-mounts, "
+        "--force-unmount, --buildbox-fuse: "
+    )
+
+
 def test_selection_does_not_retry_internal_typeerror():
     class BrokenStream:
         calls = 0

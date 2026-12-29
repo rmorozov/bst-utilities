@@ -221,6 +221,9 @@ def test_fuse_slash_globs_statistics_and_closed_pipe(review_project, backend):
         pytest.skip("/dev/fuse is unavailable")
     p.fetch("multi.bst")
     mounts = p.tmp_path / "mounts"
+    backend_args = ["--backend", backend]
+    if backend == "fuse":
+        backend_args += ["--mount-dir", str(mounts)]
     for suffix in [[], ["-l"]]:
         result = p.search(
             "multi.bst",
@@ -228,10 +231,7 @@ def test_fuse_slash_globs_statistics_and_closed_pipe(review_project, backend):
             "--glob",
             "bdir/**",
             "--json",
-            "--mount-dir",
-            str(mounts),
-            "--backend",
-            backend,
+            *backend_args,
             *suffix,
         )
         assert result.returncode == 0, result.stderr
@@ -241,16 +241,11 @@ def test_fuse_slash_globs_statistics_and_closed_pipe(review_project, backend):
             "^bdir$",
             "--exclude",
             "bdir/**",
-            "--mount-dir",
-            str(mounts),
-            "--backend",
-            backend,
+            *backend_args,
             *suffix,
         )
         assert excluded.returncode == 1, excluded.stderr
-    invalid = p.search(
-        "multi.bst", "[", "--stats", "--mount-dir", str(mounts), "--backend", backend
-    )
+    invalid = p.search("multi.bst", "[", "--stats", *backend_args)
     assert invalid.returncode == 2
     assert re.search(r"search errors:\s+1\b", invalid.stderr), invalid.stderr
     assert not mounts.exists() or not list(mounts.iterdir())
@@ -258,7 +253,7 @@ def test_fuse_slash_globs_statistics_and_closed_pipe(review_project, backend):
     (p.project / "adir" / "many.txt").write_text("match\n" * 30000)
     p.fetch("multi.bst")
     proc = subprocess.Popen(
-        p.base + ["multi.bst", "^match$", "--mount-dir", str(mounts), "--backend", backend],
+        p.base + ["multi.bst", "^match$", *backend_args],
         env=p.env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -266,7 +261,11 @@ def test_fuse_slash_globs_statistics_and_closed_pipe(review_project, backend):
     proc.stdout.readline()
     proc.stdout.close()
     assert proc.wait(timeout=60) == 141
-    assert not proc.stderr.read(), "closed pipe should produce no bogus search diagnostics"
+    diagnostics = proc.stderr.read().decode()
+    if backend == "fuse":
+        assert diagnostics.startswith("WARNING: --backend fuse, --mount-dir: ")
+        diagnostics = diagnostics.partition("\n")[2]
+    assert not diagnostics, "closed pipe should produce no bogus search diagnostics"
     assert not mounts.exists() or not list(mounts.iterdir())
 
 
@@ -559,16 +558,13 @@ def test_junctions_nested_fetch_strip_and_targets(tmp_path):
         ], deep.stderr
     nested = search("sub.bst:inner.bst:leaf.bst", "--find", "*")
     assert nested.stdout.splitlines() == ["sub.bst:inner.bst:leaf.bst:leaf.txt"]
-    if os.path.exists("/dev/fuse"):
-        # Stripping collapses names, never distinct content at the same path/line.
-        stripped = search(
-            "app.bst", "needle", "--strip-junctions", "--mount-dir", str(tmp_path / "m")
-        )
-        assert sorted(stripped.stdout.splitlines()) == [
-            "leaf.bst:leaf.txt:leaf needle",
-            "lib.bst:lib.txt:main needle",
-            "lib.bst:lib.txt:sub needle",
-        ], stripped.stderr
+    # Stripping collapses names, never distinct content at the same path/line.
+    stripped = search("app.bst", "needle", "--strip-junctions")
+    assert sorted(stripped.stdout.splitlines()) == [
+        "leaf.bst:leaf.txt:leaf needle",
+        "lib.bst:lib.txt:main needle",
+        "lib.bst:lib.txt:sub needle",
+    ], stripped.stderr
 
 
 @pytest.mark.integration
@@ -1026,13 +1022,27 @@ def test_fetch_sources_keeps_searching_when_one_source_cannot_be_fetched(tmp_pat
     assert list(destination.iterdir()) == []
 
 
+def rg_plain(directory, arguments):
+    """(path, line, text) of rg's own matches in plain files, for the tool's arguments."""
+    names = {"--binary-files": None, "text": "--text", "--exclude": "--glob", "copy.c": "!copy.c"}
+    flags = [names.get(argument, argument) for argument in arguments]
+    cmd = ["rg", "--hidden", "--no-ignore", "--mmap", *[flag for flag in flags if flag]]
+    cmd += ["--glob", "!**/.git/**"] + ([] if "-l" in flags else ["--json"]) + ["."]
+    result = subprocess.run(cmd, cwd=directory, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    if "-l" in flags:
+        return [(line.removeprefix("./"), None, None) for line in result.stdout.splitlines()]
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    matches = [event["data"] for event in events if event["type"] == "match"]
+    return [
+        (m["path"]["text"].removeprefix("./"), m["line_number"], m["lines"]["text"].rstrip("\n"))
+        for m in matches
+    ]
+
+
 @pytest.mark.integration
-def test_blob_search_matches_fuse_and_searches_shared_blobs_once(review_project):
+def test_blob_search_matches_rg_on_plain_files_and_searches_shared_blobs_once(review_project):
     p = review_project
-    if not os.path.exists("/dev/fuse"):
-        if os.environ.get("BST_UTILITIES_REQUIRE_FUSE") == "1":
-            pytest.fail("FUSE integration is required but /dev/fuse is missing")
-        pytest.skip("/dev/fuse is unavailable")
     elements = p.project / "elements"
     for name in ("v1", "v2"):
         root = p.project / name
@@ -1053,25 +1063,23 @@ def test_blob_search_matches_fuse_and_searches_shared_blobs_once(review_project)
     (elements / "versions.bst").write_text("kind: stack\ndepends:\n- v1.bst\n- v2.bst\n")
     p.fetch("v1.bst")
     p.fetch("v2.bst")
-    mounts = p.tmp_path / "mounts"
     cases = [
-        ["needle", "-n", "--json"],
+        ["needle"],
         ["needle", "-l"],
-        ["needle", "--binary-files", "text", "--json"],
+        ["needle", "--binary-files", "text"],
         ["NEEDLE", "-i", "-F", "--glob", "src/**", "--exclude", "copy.c"],
-        ["needle", "--glob", "*.txt", "--origin", "--json"],
+        ["needle", "--glob", "*.{c,txt}"],
     ]
     for case in cases:
-        results = {}
-        for backend in ("fuse", "cas"):
-            result = p.search(
-                "versions.bst", *case, "--backend", backend, "--stats", "--mount-dir", str(mounts)
-            )
-            assert result.returncode == 0, (case, result.stderr)
-            results[backend] = sorted(result.stdout.splitlines())
-            if backend == "cas":
-                assert re.search(r"fuse processes:\s+0\b", result.stderr), result.stderr
-        assert results["cas"] == results["fuse"], case
+        result = p.search("versions.bst", *case, "--json", "--stats")
+        assert result.returncode == 0, (case, result.stderr)
+        assert re.search(r"fuse processes:\s+0\b", result.stderr), result.stderr
+        records = [json.loads(line) for line in result.stdout.splitlines()]
+        found = [(r["element"], r["path"], r.get("line"), r.get("text")) for r in records]
+        expected = []
+        for name in ("v1", "v2"):
+            expected += [(f"{name}.bst", *match) for match in rg_plain(p.project / name, case)]
+        assert expected and sorted(found, key=str) == sorted(expected, key=str), case
     # Both versions share src/shared.c and src/copy.c: one blob, searched once.
     result = p.search("versions.bst", "int needle", "--stats")
     assert result.returncode == 0, result.stderr
@@ -1080,17 +1088,12 @@ def test_blob_search_matches_fuse_and_searches_shared_blobs_once(review_project)
     assert re.search(r"searched blobs:\s+5\b", result.stderr), result.stderr
     # One rg for the small blobs and one for early.bin, which exceeds a read.
     assert re.search(r"rg processes:\s+2\b", result.stderr), result.stderr
-    # Malformed classes reach rg itself, which rejects them, as before.
-    for flag, glob in (("--glob", "[abc"), ("--exclude", "[z-a]")):
-        result = p.search("versions.bst", "needle", flag, glob, "--mount-dir", str(mounts))
+    # What rg alone could evaluate is refused before anything is loaded.
+    for flag, glob in (("--glob", "[abc"), ("--exclude", "[z-a]"), ("--glob", "\\*.c")):
+        result = p.search("versions.bst", "needle", flag, glob)
         assert result.returncode == 2, result.stderr
-        assert "error parsing glob" in result.stderr, result.stderr
+        assert f"error: {flag} {glob!r}: " in result.stderr, result.stderr
         assert not result.stdout
-    # Brace globs are evaluated directly; escapes need rg's own matcher (FUSE).
-    for glob, fuse in (("*.{c,txt}", 0), ("\\*.c", 2)):
-        result = p.search("versions.bst", "needle", "--glob", glob, "--stats")
-        assert result.returncode == (1 if fuse else 0), result.stderr
-        assert re.search(rf"fuse processes:\s+{fuse}\b", result.stderr), result.stderr
 
 
 @pytest.mark.integration

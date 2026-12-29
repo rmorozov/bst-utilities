@@ -17,7 +17,6 @@ from . import (
     catalogue,
     cli,
     discovery,
-    matching,
     mounts,
     option_space,
     output,
@@ -475,13 +474,11 @@ def _load_api():
 def _choose_backend(args):
     """
     "names" lists filenames and "blobs" searches contents, both straight from
-    CAS; "fuse" mounts the trees and runs rg on them.
+    CAS; "fuse" (deprecated) mounts the trees and runs rg on them.
     """
-    if args.find is not None and args.backend in ("auto", "cas"):
-        return "names"
-    if args.backend == "cas" or (args.backend == "auto" and matching.blob_search_supported(args)):
-        return "blobs"
-    return "fuse"
+    if args.backend == "fuse":
+        return "fuse"
+    return "names" if args.find is not None else "blobs"
 
 
 def _find_tools(args, backend):

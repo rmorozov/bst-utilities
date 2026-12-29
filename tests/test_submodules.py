@@ -189,8 +189,8 @@ def content_args(globs=(), excludes=()):
         (["[a-z0-9_.]*.[ch]", "[!x]?", "[^a-c]"], ["[A-Z]*"], True),
     ],
 )
-def test_blob_search_supported(globs, excludes, supported):
-    assert matching.blob_search_supported(content_args(globs, excludes)) is supported
+def test_content_globs_are_read_like_rg_or_refused(globs, excludes, supported):
+    assert (matching.content_glob_problem(content_args(globs, excludes)) is None) is supported
 
 
 @pytest.mark.skipif(shutil.which("rg") is None, reason="rg is not installed")
@@ -223,7 +223,7 @@ def test_content_filter_agrees_with_ripgrep(tmp_path):
     for inc in includes:
         for exc in excludes:
             args = content_args(inc, exc)
-            assert matching.blob_search_supported(args)
+            assert matching.content_glob_problem(args) is None
             accepted = matching.make_content_filter(args)
             cmd = ["rg", "--files", "--hidden", "--no-ignore"]
             for g in inc:
@@ -258,7 +258,10 @@ def test_generated_content_globs_agree_with_ripgrep(tmp_path):
         globs = [rng.choice(["", "", "!"]) + pattern() for _ in range(rng.randint(0, 2))]
         excludes = [pattern() + rng.choice(["", "/"]) for _ in range(rng.randint(0, 1))]
         args = content_args(globs, excludes)
-        if any("//" in g for g in globs + excludes) or not matching.blob_search_supported(args):
+        if (
+            any("//" in g for g in globs + excludes)
+            or matching.content_glob_problem(args) is not None
+        ):
             continue
         checked += 1
         cmd = ["rg", "--files", "--hidden", "--no-ignore"]
