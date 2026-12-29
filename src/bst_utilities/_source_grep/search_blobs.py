@@ -40,7 +40,7 @@ def farm_base():
     return None
 
 
-def rg_blob_command(args):
+def rg_blob_command(args, mmap=False):
     cmd = ["rg", "--follow", "--hidden", "--no-ignore", "--threads", str(args.jobs)]
     if args.files_with_matches:
         cmd.extend(["--files-with-matches", "--null"])
@@ -52,6 +52,8 @@ def rg_blob_command(args):
         cmd.append("--fixed-strings")
     if args.binary_files == "text":
         cmd.append("--text")
+    if mmap:
+        cmd.append("--mmap")
     cmd.extend(["--", args.pattern, "."])
     return cmd
 
@@ -141,15 +143,21 @@ class BlobHits:
             yield line_number, text
 
 
-def tree_entries(tree, cas_dir, matcher, ledger):
-    """The (path, blob) pairs of a tree that pass the filters; None if unreadable."""
+def tree_entries(tree, cas_dir, matcher, ledger, large):
+    """
+    The (path, blob) pairs of a tree that pass the filters; None if unreadable.
+
+    Adds the blobs that rg cannot read in one chunk to the set `large`.
+    """
+    entries = []
     try:
-        return [
-            (path, h)
-            for path, h, size in cas.iter_cas_file_digests(cas_dir, tree.digest)
+        for path, h, size in cas.iter_cas_file_digests(cas_dir, tree.digest):
             # An empty file has no line to match, and casd may not store its blob.
-            if size and matcher(path)
-        ]
+            if size and matcher(path):
+                entries.append((path, h))
+                if size > ripgrep.RG_CHUNK:
+                    large.add(h)
+        return entries
     except Exception as exc:
         ledger.fail(
             "traversal_errors",
@@ -161,7 +169,7 @@ def tree_entries(tree, cas_dir, matcher, ledger):
 
 
 class GroupSearch:
-    """One rg run over a group's new blobs, writing to a spool while Python
+    """One rg run over new blobs of a group, writing to a spool while Python
     gathers the next group; finish() waits and records its hits."""
 
     def __init__(self, cmd, farm, files_mode):
@@ -214,6 +222,10 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
     objects_dir = os.path.join(cas_dir, "objects")
     files_mode = args.files_with_matches
     rg_cmd = rg_blob_command(args)
+    # Mapping costs more than reading for the many small files, so only the
+    # files that rg would judge differently from run to run are mapped.
+    rg_large_cmd = rg_cmd if args.binary_files == "text" else rg_blob_command(args, mmap=True)
+    large = set()
     stats["search_jobs"] = args.jobs
     search_start = time.monotonic()
 
@@ -251,7 +263,7 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
         while position < len(tree_list) and len(new) < GROUP_BLOBS and files < GROUP_FILES:
             tree = tree_list[position]
             position += 1
-            entries = tree_entries(tree, cas_dir, matcher, ledger)
+            entries = tree_entries(tree, cas_dir, matcher, ledger, large)
             if entries is None:
                 continue
             group.append((tree, entries))
@@ -273,11 +285,9 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
             h for h in new if not os.path.exists(os.path.join(objects_dir, h[:2], h[2:]))
         } - missing
         if not absent:
-            return str(error)
+            return error
         missing.update(absent)
-        other = [
-            line for line in str(error).splitlines() if "No such file or directory" not in line
-        ]
+        other = [line for line in error.splitlines() if "No such file or directory" not in line]
         return "\n".join(other)
 
     def report_missing(tree, entries):
@@ -297,12 +307,13 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
         counted.update(h for _, h in entries if h in missing)
 
     def complete(group, new, running, hits):
-        error = None
-        if running is not None:
+        errors = []
+        for group_search in running:
             try:
-                running.finish(hits)
+                group_search.finish(hits)
             except processes.SearchError as exc:
-                error = note_missing(new, exc)
+                errors.append(str(exc))
+        error = note_missing(new, "\n".join(errors)) if errors else None
         # Like the FUSE backend, emit what rg produced before its failure.
         for tree, entries in group:
             stats["searched_files"] += len(entries)
@@ -324,12 +335,17 @@ def search_blobs(trees, args, ledger, cas_dir, emitter):
             current = None
             if position < len(tree_list):
                 group, new = gather(hits)
-                running = None
-                if new:
-                    stats["rg_processes"] += 1
-                    stats["searched_blobs"] += len(new)
-                    running = GroupSearch(rg_cmd, make_farm(root, objects_dir, new), files_mode)
-                    started.append(running)
+                running = []
+                stats["searched_blobs"] += len(new)
+                for cmd, hashes in (
+                    (rg_cmd, [h for h in new if h not in large]),
+                    (rg_large_cmd, [h for h in new if h in large]),
+                ):
+                    if hashes:
+                        stats["rg_processes"] += 1
+                        farm = make_farm(root, objects_dir, hashes)
+                        running.append(GroupSearch(cmd, farm, files_mode))
+                        started.append(running[-1])
                 current = (group, new, running)
             # The previous group's rg ran while this one was gathered.
             if previous is not None:
