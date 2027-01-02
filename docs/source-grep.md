@@ -455,7 +455,8 @@ only directory records takes 2.3 s of a 3.4 s load
 for FUSE in the same run. The first search after a fetch is slower: checking
 directories from a cold page cache took 20 s.
 
-See [the task registry](tasks/README.md) for prioritized next steps, including
+See [the performance proposals](source-grep-performance.md) for measured search workloads
+and the next end-to-end comparison. See [the task registry](tasks/README.md) for next steps, including
 benchmarking, module boundaries, bounded mounts and improved diagnostics.
 
 ## Implementation layout
